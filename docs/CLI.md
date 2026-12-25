@@ -35,6 +35,10 @@ go build -ldflags "-X main.version=v1.0.0" -o flintway ./cmd/flintway
 | `-mode` | `""` | 初始权限模式：`readonly` \| `ask` \| `fast` \| `auto` |
 | `-model` | `""` | 覆盖当前推理模型名称 |
 | `-plain` | `false` | 关闭 ANSI 颜色与样式 |
+| `-json` | `false` | 以结构化 JSON 输出执行结果（适用于 CI 与管道） |
+| `-resume` | `false` | 启动时自动恢复最近一次持久化会话 |
+| `-master` | `false` | 启用主人模式（支持立即抢占打断） |
+| `-completion` | `""` | 输出 Shell 自动补全脚本：`bash` \| `zsh` \| `fish` \| `pwsh` |
 | `-no-memory` | `false` | 禁用会话持久化记忆 |
 | `-no-rag` | `false` | 禁用本地 RAG 知识库 |
 | `-no-mcp` | `false` | 禁用 MCP 外部工具接入 |

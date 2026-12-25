@@ -5,7 +5,7 @@ go 1.27.3
 require (
 	github.com/charmbracelet/log v1.0.0
 	github.com/chzyer/readline v1.5.1
-	github.com/flint-way/core v0.0.0-20261225014942-f7935ae9a011
+	github.com/flint-way/core v0.0.0-20261225051545-7f21b3bc5bf5
 	github.com/joho/godotenv v1.5.1
 )
 

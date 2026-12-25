@@ -31,6 +31,8 @@ func (b *Bridge) printHelp() {
 	fmt.Fprintln(b.out, "  /rewind [n]          回退对话到第 n 轮之前")
 	fmt.Fprintln(b.out, "  /undo                撤销最近一次磁盘文件改动")
 	fmt.Fprintln(b.out, "  /interrupt           中断当前运行")
+	fmt.Fprintln(b.out, "  /master [on|off]     查看或切换主人模式（立即抢占打断）")
+	fmt.Fprintln(b.out, "  /preempt <msg>       立即抢占打断当前回答并转向新指令")
 	fmt.Fprintln(b.out, "  /queue [list|add <msg>|clear]  插队队列管理")
 	fmt.Fprintln(b.out, "  /attach [<path>|list|clear]    附加图片/文件附件")
 	fmt.Fprintln(b.out, "  /pipeline <json>     运行 DAG 质检流水线")
@@ -292,6 +294,7 @@ func (b *Bridge) handleReplay(ctx context.Context, args []string) {
 		fmt.Fprintln(b.out, "[replay] ===== 变体 =====")
 		b.printReplay(variant)
 		b.printReplayDiff(*diff)
+		b.printReplayCompareTable(base, variant, *diff)
 	case "show":
 		if len(args) < 2 {
 			fmt.Fprintln(b.out, "用法：/replay show <replay_id>")
@@ -422,6 +425,32 @@ func (b *Bridge) printReplayDiff(d agent.ReplayDiff) {
 	}
 	fmt.Fprintf(b.out, "  Δsteps=%+d  Δtokens=%+d  Δcost=%+.6f  同停止原因=%v  答案相似度=%.2f\n",
 		d.StepsDelta, d.TokensDelta, d.CostDelta, d.SameStopReason, d.AnswerSimilarity)
+}
+
+func (b *Bridge) printReplayCompareTable(base, variant *agent.ReplayResult, d agent.ReplayDiff) {
+	if base == nil || variant == nil {
+		return
+	}
+	fmt.Fprintln(b.out, "\n+------------------+------------------------+------------------------+------------------+")
+	fmt.Fprintln(b.out, "| Metric           | Baseline               | Variant                | Delta / Match    |")
+	fmt.Fprintln(b.out, "+------------------+------------------------+------------------------+------------------+")
+	fmt.Fprintf(b.out, "| %-16s | %-22s | %-22s | %-16s |\n", "Model", truncTableCell(base.Model, 22), truncTableCell(variant.Model, 22), ternaryCLI(base.Model == variant.Model, "same", "changed"))
+	fmt.Fprintf(b.out, "| %-16s | %-22d | %-22d | %-+16d |\n", "Steps", base.Steps, variant.Steps, d.StepsDelta)
+	fmt.Fprintf(b.out, "| %-16s | %-22d | %-22d | %-+16d |\n", "Tokens", base.Tokens, variant.Tokens, d.TokensDelta)
+	fmt.Fprintf(b.out, "| %-16s | $%-21.6f | $%-21.6f | %-+16.6f |\n", "Cost (USD)", base.CostUSD, variant.CostUSD, d.CostDelta)
+	fmt.Fprintf(b.out, "| %-16s | %-22s | %-22s | %-16s |\n", "Stop Reason", truncTableCell(base.StopReason, 22), truncTableCell(variant.StopReason, 22), ternaryCLI(d.SameStopReason, "same", "diff"))
+	fmt.Fprintf(b.out, "| %-16s | %-22d | %-22d | %-16.2f |\n", "Files / Sim", len(base.FilesTouched), len(variant.FilesTouched), d.AnswerSimilarity)
+	fmt.Fprintln(b.out, "+------------------+------------------------+------------------------+------------------+")
+}
+
+func truncTableCell(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	if max <= 3 {
+		return s[:max]
+	}
+	return s[:max-3] + "..."
 }
 
 // ternaryCLI 简单三元助手（仅 CLI 展示用）。

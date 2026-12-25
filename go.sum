@@ -28,8 +28,8 @@ github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c
 github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/dlclark/regexp2 v1.11.5 h1:Q/sSnsKerHeCkc/jSTNq1oCm7KiVgUMZRDUoRu0JQZQ=
 github.com/dlclark/regexp2 v1.11.5/go.mod h1:DHkYz0B9wPfa6wondMfaivmHpzrQ3v9q8cnmRbL6yW8=
-github.com/flint-way/core v0.0.0-20261225014942-f7935ae9a011 h1:Uh390Fe6aaaP8eUnoV5Ow+HyL8RgLkyvqBJeYZvnPNY=
-github.com/flint-way/core v0.0.0-20261225014942-f7935ae9a011/go.mod h1:SlKlJ5NHPble9TvXtl/OAdslA6xHS3HBBQ1YUdVWQL8=
+github.com/flint-way/core v0.0.0-20261225051545-7f21b3bc5bf5 h1:krG4R5nNeUHAiAo1lebvbakw9AxgXCuWlY0H53eJQ7U=
+github.com/flint-way/core v0.0.0-20261225051545-7f21b3bc5bf5/go.mod h1:SlKlJ5NHPble9TvXtl/OAdslA6xHS3HBBQ1YUdVWQL8=
 github.com/frankban/quicktest v1.14.6 h1:7Xjx+VpznH+oBnejlPUj8oUpdxnVs4f8XU8WnHkI4W8=
 github.com/frankban/quicktest v1.14.6/go.mod h1:4ptaffx2x8+WTWXmUCuVU6aPUX1/Mz7zb5vbUoiM6w0=
 github.com/go-logfmt/logfmt v0.6.1 h1:4hvbpePJKnIzH1B+8OR/JPbTx37NktoI9LE2QZBBkvE=

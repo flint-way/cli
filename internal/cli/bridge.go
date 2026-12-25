@@ -28,7 +28,12 @@ type Bridge struct {
 	pendingAttachments []agent.Attachment
 	Plain              bool
 	Glam               bool
+	Quiet              bool
 	NonInteractive     bool
+
+	captureMu    sync.Mutex
+	capturing    bool
+	captureTools []string
 }
 
 // New 创建桥接层，订阅 Core 事件总线并把运行状态实时推到终端。
@@ -64,7 +69,22 @@ func NewWithIO(ag *agent.Agent, version string, r io.Reader, w io.Writer) *Bridg
 			}
 		case agent.EventTool:
 			if d, ok := ev.Data.(agent.ToolEventData); ok {
+				if d.Phase == "start" {
+					b.captureMu.Lock()
+					if b.capturing {
+						b.captureTools = append(b.captureTools, d.Call.Function.Name)
+					}
+					b.captureMu.Unlock()
+				}
 				b.printToolEvent(d)
+			}
+		case agent.EventPreempt:
+			if d, ok := ev.Data.(agent.PreemptEventData); ok {
+				b.printPreempt(d)
+			}
+		case agent.EventSubAgent:
+			if d, ok := ev.Data.(map[string]interface{}); ok {
+				b.printSubAgent(d)
 			}
 		case agent.EventReasoning:
 			if t, ok := ev.Data.(string); ok {
@@ -244,12 +264,13 @@ func (b *Bridge) resetReasoningLocked() {
 }
 
 // newRepl 创建基于 readline 的 REPL 实例。
-func newRepl() (*readline.Instance, error) {
+func newRepl(workDir string) (*readline.Instance, error) {
 	return readline.NewEx(&readline.Config{
 		Prompt:            "\x1b[1;37mflintway>\x1b[0m ",
 		InterruptPrompt:   "^C",
 		EOFPrompt:         "bye",
 		HistorySearchFold: true,
+		AutoComplete:      NewCompleter(workDir),
 	})
 }
 
@@ -260,6 +281,9 @@ func readlineInterrupt() error {
 
 // printRunState 把 Core 运行态推到终端。
 func (b *Bridge) printRunState(st agent.RunStatus) {
+	if b.Quiet {
+		return
+	}
 	b.printMu.Lock()
 	defer b.printMu.Unlock()
 	phase := string(st.Phase)
@@ -272,6 +296,9 @@ func (b *Bridge) printRunState(st agent.RunStatus) {
 
 // printQueue 把队列变化推到终端。
 func (b *Bridge) printQueue(qs []agent.QueuedInput) {
+	if b.Quiet {
+		return
+	}
 	b.printMu.Lock()
 	defer b.printMu.Unlock()
 	if len(qs) == 0 {
@@ -286,18 +313,25 @@ func (b *Bridge) printQueue(qs []agent.QueuedInput) {
 
 // printToolEvent 把工具执行事件推到终端。
 func (b *Bridge) printToolEvent(d agent.ToolEventData) {
+	if b.Quiet {
+		return
+	}
 	b.printMu.Lock()
 	defer b.printMu.Unlock()
 	b.resetReasoningLocked()
+	detail := FormatDiffANSI(d.Detail, b.Plain)
 	if b.Plain {
-		fmt.Fprintf(b.out, "[tool:%s] %s %s\n", d.Phase, d.Call.Function.Name, d.Detail)
+		fmt.Fprintf(b.out, "[tool:%s] %s %s\n", d.Phase, d.Call.Function.Name, detail)
 		return
 	}
-	fmt.Fprintf(b.out, "\x1b[35m[tool:%s]\x1b[0m \x1b[1m%s\x1b[0m %s\n", d.Phase, d.Call.Function.Name, d.Detail)
+	fmt.Fprintf(b.out, "\x1b[35m[tool:%s]\x1b[0m \x1b[1m%s\x1b[0m %s\n", d.Phase, d.Call.Function.Name, detail)
 }
 
 // printReasoning 把思考流推到终端。
 func (b *Bridge) printReasoning(t string) {
+	if b.Quiet {
+		return
+	}
 	b.printMu.Lock()
 	defer b.printMu.Unlock()
 	if b.Plain {
@@ -313,6 +347,9 @@ func (b *Bridge) printReasoning(t string) {
 
 // printFailover 把模型容灾切流推到终端。
 func (b *Bridge) printFailover(d agent.FailoverEvent) {
+	if b.Quiet {
+		return
+	}
 	b.printMu.Lock()
 	defer b.printMu.Unlock()
 	b.resetReasoningLocked()
@@ -325,6 +362,9 @@ func (b *Bridge) printFailover(d agent.FailoverEvent) {
 
 // printNotice 输出一行系统提示（经验自动沉淀等低优先级通知）。
 func (b *Bridge) printNotice(msg string) {
+	if b.Quiet {
+		return
+	}
 	b.printMu.Lock()
 	defer b.printMu.Unlock()
 	if b.Plain {
@@ -334,9 +374,102 @@ func (b *Bridge) printNotice(msg string) {
 	fmt.Fprintf(b.out, "\x1b[2m[notice]\x1b[0m %s\n", msg)
 }
 
+func (b *Bridge) printPreempt(d agent.PreemptEventData) {
+	if b.Quiet {
+		return
+	}
+	b.printMu.Lock()
+	defer b.printMu.Unlock()
+	b.resetReasoningLocked()
+	if b.Plain {
+		fmt.Fprintf(b.out, "[preempt] step=%d cleared=%d next=%q\n", d.Step, d.ClearedQueueCount, d.NewMessage)
+		return
+	}
+	fmt.Fprintf(b.out, "\x1b[33m[preempt]\x1b[0m step=%d cleared=%d next=%q\n", d.Step, d.ClearedQueueCount, d.NewMessage)
+}
+
+func (b *Bridge) printSubAgent(d map[string]interface{}) {
+	if b.Quiet {
+		return
+	}
+	b.printMu.Lock()
+	defer b.printMu.Unlock()
+	b.resetReasoningLocked()
+	phase, _ := d["phase"].(string)
+	role, _ := d["role"].(string)
+	wt, _ := d["worktree"].(string)
+	if b.Plain {
+		fmt.Fprintf(b.out, "[subagent:%s] role=%s worktree=%s\n", phase, role, wt)
+		return
+	}
+	fmt.Fprintf(b.out, "\x1b[36m[subagent:%s]\x1b[0m role=\x1b[1m%s\x1b[0m worktree=%s\n", phase, role, wt)
+}
+
+// ResumeLatestSession 恢复最近一次非空（或最近更新）的持久化会话。
+func (b *Bridge) ResumeLatestSession() (string, bool) {
+	if b.ag == nil || b.ag.MemoryStore == nil {
+		return "", false
+	}
+	sessions := b.ag.MemoryStore.List()
+	if len(sessions) == 0 {
+		return "", false
+	}
+	curID := b.ag.CurrentSessionID()
+	for _, s := range sessions {
+		if s.ID == curID || len(s.Messages) == 0 {
+			continue
+		}
+		if err := b.ag.SwitchSession(s.ID); err == nil {
+			return s.Title, true
+		}
+	}
+	return "", false
+}
+
+// SendMessageCapture 执行单次非交互指令并捕获结构化结果（供 -json 模式输出）。
+func (b *Bridge) SendMessageCapture(ctx context.Context, text string) CLIJSONResult {
+	start := time.Now()
+	runCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+
+	b.captureMu.Lock()
+	b.capturing = true
+	b.captureTools = nil
+	b.captureMu.Unlock()
+	defer func() {
+		b.captureMu.Lock()
+		b.capturing = false
+		b.captureMu.Unlock()
+	}()
+
+	b.mu.Lock()
+	atts := b.pendingAttachments
+	b.pendingAttachments = nil
+	b.mu.Unlock()
+
+	reply, err := b.ag.RunWithAttachments(runCtx, text, atts)
+
+	b.captureMu.Lock()
+	toolsCopy := append([]string(nil), b.captureTools...)
+	b.captureMu.Unlock()
+
+	res := CLIJSONResult{
+		OK:         err == nil,
+		Answer:     reply,
+		SessionID:  b.ag.CurrentSessionID(),
+		Model:      b.ag.Model,
+		DurationMs: time.Since(start).Milliseconds(),
+		ToolCalls:  toolsCopy,
+	}
+	if err != nil {
+		res.Error = err.Error()
+	}
+	return res
+}
+
 // RunREPL 运行交互式 REPL，阻塞直到 /exit 或信号。
 func (b *Bridge) RunREPL(ctx context.Context) error {
-	rl, err := newRepl()
+	rl, err := newRepl(b.ag.WorkDir)
 	if err != nil {
 		return fmt.Errorf("创建 readline 失败: %w", err)
 	}
@@ -463,6 +596,34 @@ func (b *Bridge) handleCommand(ctx context.Context, line string) (handled, stop 
 	case "/interrupt":
 		ok := b.ag.Interrupt("用户通过 /interrupt 中断")
 		fmt.Fprintf(b.out, "[interrupt] %v\n", ok)
+		return true, false
+	case "/master":
+		if len(args) == 0 {
+			fmt.Fprintf(b.out, "主人模式（立即抢占打断）：%v\n", b.ag.IsMasterMode())
+			return true, false
+		}
+		switch strings.ToLower(args[0]) {
+		case "on", "true", "1":
+			b.ag.SetMasterMode(true)
+			fmt.Fprintln(b.out, "已开启主人模式：运行中收到新指令将立即打断重答。")
+		case "off", "false", "0":
+			b.ag.SetMasterMode(false)
+			fmt.Fprintln(b.out, "已关闭主人模式。")
+		default:
+			fmt.Fprintln(b.out, "用法: /master [on|off]")
+		}
+		return true, false
+	case "/preempt":
+		if len(args) == 0 {
+			fmt.Fprintln(b.out, "用法: /preempt <新指令>")
+			return true, false
+		}
+		msg := strings.Join(args, " ")
+		if item, preempted := b.ag.Preempt(msg, nil); preempted {
+			fmt.Fprintf(b.out, "已发送立即抢占 (%s): %s\n", item.ID, item.Message)
+		} else {
+			fmt.Fprintf(b.out, "已入队 (%s，当前空闲): %s\n", item.ID, item.Message)
+		}
 		return true, false
 	case "/pipeline":
 		b.handlePipeline(ctx, args)

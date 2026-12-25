@@ -11,7 +11,7 @@ import (
 
 	agent2 "github.com/flint-way/core/agent"
 	"github.com/flint-way/core/tool"
-	"github.com/flint-way/core/tool/builtin"
+	"github.com/flint-way/cli/internal/tools"
 
 	"github.com/charmbracelet/log"
 	"github.com/joho/godotenv"
@@ -99,7 +99,7 @@ func NewAgent(ctx context.Context, opts Options) (*agent2.Agent, error) {
 		}
 	}
 
-	sandbox := builtin.NewFileSandbox(ag.WorkDir)
+	sandbox := tools.NewFileSandbox(ag.WorkDir)
 	sandbox.Unrestricted = opts.UnrestrictedFS
 	ag.UndoLastFileChange = sandbox.History.UndoLast
 	ag.FileHistoryMark = sandbox.History.Mark
@@ -116,12 +116,12 @@ func NewAgent(ctx context.Context, opts Options) (*agent2.Agent, error) {
 	}
 	ag.ReloadVerifier()
 
-	runCmd := builtin.NewRunCommand(ag.WorkDir)
+	runCmd := tools.NewRunCommand(ag.WorkDir)
 	runCmd.AllowShell = opts.AllowShell
 	runCmd.Unrestricted = sandbox.Unrestricted
 
-	gitInspect := &builtin.GitInspect{WorkDir: ag.WorkDir}
-	sysInspect := &builtin.SysInspect{WorkDir: ag.WorkDir}
+	gitInspect := &tools.GitInspect{WorkDir: ag.WorkDir}
+	sysInspect := &tools.SysInspect{WorkDir: ag.WorkDir}
 
 	ag.ChangeWorkDir = func(dir string) (string, error) {
 		target := strings.TrimSpace(dir)
@@ -168,31 +168,31 @@ func NewAgent(ctx context.Context, opts Options) (*agent2.Agent, error) {
 	}
 
 	standardTools := []tool.Tool{
-		&builtin.Time{},
-		&builtin.ListDir{FileSandbox: sandbox},
-		&builtin.ReadFile{FileSandbox: sandbox},
-		&builtin.WriteFile{FileSandbox: sandbox},
-		&builtin.EditFile{FileSandbox: sandbox},
-		&builtin.MultiEdit{FileSandbox: sandbox},
-		&builtin.MoveFile{FileSandbox: sandbox},
-		&builtin.CopyFile{FileSandbox: sandbox},
-		&builtin.DeleteFile{FileSandbox: sandbox},
-		&builtin.Mkdir{FileSandbox: sandbox},
-		&builtin.FileInfo{FileSandbox: sandbox},
-		&builtin.GrepSearch{FileSandbox: sandbox},
-		&builtin.FindFiles{FileSandbox: sandbox},
+		&tools.Time{},
+		&tools.ListDir{FileSandbox: sandbox},
+		&tools.ReadFile{FileSandbox: sandbox},
+		&tools.WriteFile{FileSandbox: sandbox},
+		&tools.EditFile{FileSandbox: sandbox},
+		&tools.MultiEdit{FileSandbox: sandbox},
+		&tools.MoveFile{FileSandbox: sandbox},
+		&tools.CopyFile{FileSandbox: sandbox},
+		&tools.DeleteFile{FileSandbox: sandbox},
+		&tools.Mkdir{FileSandbox: sandbox},
+		&tools.FileInfo{FileSandbox: sandbox},
+		&tools.GrepSearch{FileSandbox: sandbox},
+		&tools.FindFiles{FileSandbox: sandbox},
 		gitInspect,
 		agent2.NewUpdateStepsTool(ag),
 		agent2.NewTodoWriteTool(ag),
 		agent2.NewExitPlanModeTool(ag),
 		agent2.NewAskUserTool(ag),
-		&builtin.HttpClient{AllowPrivateNetwork: allowPrivateNet},
-		&builtin.HttpRequest{AllowPrivateNetwork: allowPrivateNet},
-		&builtin.Search{},
+		&tools.HttpClient{AllowPrivateNetwork: allowPrivateNet},
+		&tools.HttpRequest{AllowPrivateNetwork: allowPrivateNet},
+		&tools.Search{},
 		runCmd,
 		sysInspect,
-		&builtin.Clipboard{},
-		&builtin.OpenTarget{},
+		&tools.Clipboard{},
+		&tools.OpenTarget{},
 	}
 	if runCmd.AllowShell {
 		standardTools = append(standardTools,
@@ -215,6 +215,7 @@ func NewAgent(ctx context.Context, opts Options) (*agent2.Agent, error) {
 	ag.EnableSkills()
 	ag.EnableExperiences("", ag.WorkDir)
 	ag.EnableModelFailover(60 * time.Second)
+	ag.EnableOTLPFromEnv()
 	ag.Hooks = agent2.NewHookEngine(ag.WorkDir, agent2.LoadHooksConfig(ag.WorkDir))
 	return ag, nil
 }

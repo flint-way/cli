@@ -157,11 +157,10 @@ go test ./... -count=1
 
 ## Roadmap
 
-- [x] Pure Go REPL (`readline`) with zero HTTP/UI dependencies
-- [x] Interactive L1 / L2 terminal approval & `-p` CI mode
-- [x] 60+ slash commands covering dry-run, checkpoints, replay, and policy audit
-- [ ] Shell autocompletion scripts (`bash` / `zsh` / `fish` / `pwsh`)
-- [ ] Piped `stdin` + `--json` structured output mode for Unix pipelines
+- [x] Pure Go REPL (`readline`) with `/` & `@file` autocompletion and colored ANSI Unified Diffs
+- [x] Interactive L1 / L2 terminal approval, Master Mode (`/master`, `/preempt`), and `-p` / `stdin` / `-json` CI automation
+- [x] 60+ slash commands covering dry-run, checkpoints, `/replay compare` A/B table, and policy audit
+- [x] Shell autocompletion scripts (`-completion bash|zsh|fish|pwsh`) and `--resume` session recovery
 
 ## Contributing
 

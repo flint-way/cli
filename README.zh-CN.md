@@ -157,11 +157,10 @@ go test ./... -count=1
 
 ## 路线图
 
-- [x] 纯 Go 交互式 REPL（`readline`），零 HTTP / 前端依赖
-- [x] 终端 L1 / L2 安全审批与 `-p` 非交互自动化模式
-- [x] 60+ 斜杠命令（Dry-Run、检查点、轨迹回放、审计重放）
-- [ ] 主流 Shell 自动补全脚本（`bash` / `zsh` / `fish` / `pwsh`）
-- [ ] 管道 `stdin` 输入与 `--json` 结构化输出模式
+- [x] 纯 Go 交互式 REPL（`readline`），支持 `/` 与 `@file` 自动补全及彩色 ANSI Unified Diff 渲染
+- [x] 终端 L1 / L2 安全审批、主人模式（`/master`、`/preempt`）与 `-p` / `stdin` 管道 / `-json` CI 自动化
+- [x] 60+ 斜杠命令（Dry-Run、检查点、`/replay compare` A/B 对比表、审计重放）
+- [x] 主流 Shell 自动补全脚本（`-completion bash|zsh|fish|pwsh`）与 `-resume` 会话恢复
 
 ## 参与贡献
 
