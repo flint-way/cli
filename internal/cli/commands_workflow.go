@@ -56,23 +56,8 @@ func (b *Bridge) printHelp() {
 
 // printStatus 打印当前运行态与权限模式。
 
-func (b *Bridge) handlePipeline(ctx context.Context, args []string) {
-	if len(args) == 0 {
-		fmt.Fprintln(b.out, "用法：/pipeline <json> —— JSON 为 PipelineNode 数组")
-		return
-	}
-	var nodes []agent.PipelineNode
-	if err := json.Unmarshal([]byte(strings.Join(args, " ")), &nodes); err != nil {
-		fmt.Fprintf(b.out, "解析 pipeline JSON 失败: %v\n", err)
-		return
-	}
-	result, err := b.ag.RunPipeline(ctx, nodes)
-	if err != nil {
-		fmt.Fprintf(b.out, "流水线执行失败: %v\n", err)
-		return
-	}
-	data, _ := json.MarshalIndent(result, "", "  ")
-	fmt.Fprintln(b.out, string(data))
+func (b *Bridge) handlePipeline(_ context.Context, _ []string) {
+	fmt.Fprintln(b.out, "提示：静态 DAG /pipeline 已在 core v2 中废弃，请使用动态 Actor 协同（multiagent.Coordinator + TaskBoard + Mailbox）。")
 }
 
 // handleWhitelist 处理会话白名单命令。

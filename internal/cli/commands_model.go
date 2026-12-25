@@ -157,8 +157,6 @@ func (b *Bridge) handleTrace(args []string) {
 	}
 }
 
-// handlePipeline 运行 DAG 质检流水线。
-
 func (b *Bridge) handleWhitelist(args []string) {
 	if len(args) == 0 {
 		fmt.Fprintln(b.out, "用法：/whitelist <add|list|clear> [scope]")
