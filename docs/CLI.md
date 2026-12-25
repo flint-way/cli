@@ -1,13 +1,12 @@
 # flintway CLI 使用指南
 
-`flintway` 是 Flintway 的命令行终端入口（位于 [`cmd/cli/main.go`](../cmd/cli/main.go)），通过 [`internal/cli/bridge.go`](../internal/cli/bridge.go) 桥接底层 Core 引擎，提供全功能交互式 REPL、单次非交互执行，以及可选的伴生 HTTP+SSE 服务。
+`flintway` 是 Flintway 的命令行终端入口（位于 [`cmd/flintway/main.go`](../cmd/flintway/main.go)），通过 [`internal/cli/bridge.go`](../internal/cli/bridge.go) 桥接底层 Core 引擎，提供纯终端交互式 REPL 与单次非交互执行，零 HTTP 与前端依赖。
 
 ---
 
 ## 1. 架构定位
 
 - **默认纯终端直连 Core**：通过 `ag.Subscribe(...)` 订阅 Core `EventBus` 实时输出推理片段、工具执行、队列与故障转移事件，并由 `readline` 提供交互式终端循环。
-- **可选伴生 Web 服务**：传入 `-no-server=false` 时，会在后台拉起与 Web / Desktop 同源的 HTTP+SSE 服务（复用 `internal/server` 与 `internal/ui`，监听 `127.0.0.1:<port>`）。
 
 ---
 
@@ -15,16 +14,13 @@
 
 ```bash
 # 1. 启动交互式 REPL
-go run ./cmd/cli
+go run ./cmd/flintway
 
 # 2. 单次非交互执行（执行完毕自动退出）
-go run ./cmd/cli -p "检查当前目录结构" -mode auto
-
-# 3. 启动伴生 HTTP+SSE 服务（随机端口，或指定 -port 8080）
-go run ./cmd/cli -no-server=false -port 8080
+go run ./cmd/flintway -p "检查当前目录结构" -mode auto
 
 # 4. 编译独立二进制（支持注入版本号）
-go build -ldflags "-X main.version=v1.0.0" -o flintway ./cmd/cli
+go build -ldflags "-X main.version=v1.0.0" -o flintway ./cmd/flintway
 ./flintway -version
 ```
 
@@ -35,13 +31,10 @@ go build -ldflags "-X main.version=v1.0.0" -o flintway ./cmd/cli
 | 参数 | 默认值 | 说明 |
 | :--- | :--- | :--- |
 | `-workdir` | 当前目录 | 指定工作区根目录 |
-| `-profile` | `cli` | 宿主 profile（`cli` / `desktop` / `web` / `host`）；`cli`、`desktop`、`host` 开启 `UnrestrictedFS` |
 | `-p` | `""` | 单次非交互指令（执行完毕后直接退出） |
 | `-mode` | `""` | 初始权限模式：`readonly` \| `ask` \| `fast` \| `auto` |
 | `-model` | `""` | 覆盖当前推理模型名称 |
 | `-plain` | `false` | 关闭 ANSI 颜色与样式 |
-| `-no-server` | `true` | 不启动 HTTP+SSE 服务（纯终端模式）；设为 `false` 时启动伴生服务 |
-| `-port` | `0` | HTTP+SSE 服务监听端口（`0` 表示随机端口，仅 `-no-server=false` 时生效） |
 | `-no-memory` | `false` | 禁用会话持久化记忆 |
 | `-no-rag` | `false` | 禁用本地 RAG 知识库 |
 | `-no-mcp` | `false` | 禁用 MCP 外部工具接入 |
