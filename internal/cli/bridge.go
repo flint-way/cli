@@ -1,0 +1,561 @@
+package cli
+
+import (
+	"github.com/flint-way/core/agent"
+	"github.com/flint-way/core/tool"
+	"bufio"
+	"context"
+	"fmt"
+	"github.com/chzyer/readline"
+	"io"
+	"log"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Bridge 把 Core Agent 暴露为 CLI 可调用的命令与事件订阅，完成 CLI 与 Core 的桥接。
+type Bridge struct {
+	ag                 *agent.Agent
+	ver                string
+	mu                 sync.RWMutex
+	printMu            sync.Mutex
+	inReasoning        bool
+	in                 *bufio.Reader
+	out                io.Writer
+	pendingAttachments []agent.Attachment
+	Plain              bool
+	Glam               bool
+	NonInteractive     bool
+}
+
+// New 创建桥接层，订阅 Core 事件总线并把运行状态实时推到终端。
+func New(ag *agent.Agent, version string) *Bridge {
+	return NewWithIO(ag, version, os.Stdin, os.Stdout)
+}
+
+// NewWithIO 创建带自定义输入输出流的桥接层，便于测试与嵌入式调用。
+func NewWithIO(ag *agent.Agent, version string, r io.Reader, w io.Writer) *Bridge {
+	if r == nil {
+		r = os.Stdin
+	}
+	if w == nil {
+		w = os.Stdout
+	}
+	b := &Bridge{
+		ag:  ag,
+		ver: version,
+		in:  bufio.NewReader(r),
+		out: w,
+	}
+
+	// 订阅 Core 事件：运行态、队列变化都在终端上实时可见。
+	ag.Subscribe(func(ev agent.Event) {
+		switch ev.Type {
+		case agent.EventRunState:
+			if st, ok := ev.Data.(agent.RunStatus); ok {
+				b.printRunState(st)
+			}
+		case agent.EventQueue:
+			if qs, ok := ev.Data.([]agent.QueuedInput); ok {
+				b.printQueue(qs)
+			}
+		case agent.EventTool:
+			if d, ok := ev.Data.(agent.ToolEventData); ok {
+				b.printToolEvent(d)
+			}
+		case agent.EventReasoning:
+			if t, ok := ev.Data.(string); ok {
+				b.printReasoning(t)
+			}
+		case agent.EventFailover:
+			if d, ok := ev.Data.(agent.FailoverEvent); ok {
+				b.printFailover(d)
+			}
+		case agent.EventLesson:
+			if d, ok := ev.Data.(map[string]interface{}); ok {
+				if lesson, _ := d["lesson"].(string); lesson != "" {
+					b.printNotice(fmt.Sprintf("已自动沉淀经验：%s", lesson))
+				}
+			}
+		}
+	})
+
+	return b
+}
+
+// MountInteractiveHooks 挂载终端交互式审批、结构化提问与规划审批回调。
+// 非交互模式下仅保留默认拒绝高风险钩子，不挂载 AskUser（沿用 Core 文本提问降级）。
+func (b *Bridge) MountInteractiveHooks() {
+	funcs := agent.InteractionFuncs{
+		OnConfirmTool: func(ctx context.Context, call agent.ToolCall) (bool, string) {
+			if b.NonInteractive {
+				return false, "非交互模式默认拒绝高风险操作（请使用 -mode auto，注意 L2 极高危操作仍需交互确认）"
+			}
+			if ctx.Err() != nil {
+				return false, "运行已中断"
+			}
+			dec := b.ag.EvaluateToolRisk(call)
+			b.printMu.Lock()
+			defer b.printMu.Unlock()
+			b.resetReasoningLocked()
+			mode := b.ag.GetPermissionMode()
+			if dec.Tier == agent.RiskL2Critical || !dec.AllowSessionTrust {
+				fmt.Fprintf(b.out, "\n[L2 极高危·不可记住] %s (%s)\n参数: %s\n[y] 允许本次 / [N] 拒绝: ",
+					call.Function.Name, dec.Reason, call.Function.Arguments)
+			} else if mode == agent.PermissionFast && !b.ag.IsFastL1Granted() {
+				fmt.Fprintf(b.out, "\n[L1 风险审批·快速模式] %s (%s)\n参数: %s\n[y] 允许本次 / [f] 放行本会话全部非高危 / [a] 记住此类 / [N] 拒绝: ",
+					call.Function.Name, dec.Reason, call.Function.Arguments)
+			} else {
+				fmt.Fprintf(b.out, "\n[L1 风险审批] %s (%s)\n参数: %s\n[y] 允许本次 / [a] 本会话记住此类操作 / [N] 拒绝: ",
+					call.Function.Name, dec.Reason, call.Function.Arguments)
+			}
+			line, _ := b.in.ReadString('\n')
+			if ctx.Err() != nil {
+				return false, "运行已中断"
+			}
+			ans := strings.TrimSpace(strings.ToLower(line))
+			switch ans {
+			case "y", "yes":
+				return true, ""
+			case "f", "fast":
+				if dec.Tier == agent.RiskL1Elevated && mode == agent.PermissionFast {
+					b.ag.GrantFastL1ForSession()
+					return true, ""
+				}
+				return false, "当前非快速模式或属于 L2 极高危操作"
+			case "a", "always":
+				if dec.AllowSessionTrust {
+					if dec.ScopeKey != "" {
+						b.ag.AllowScopeForSession(dec.ScopeKey)
+					} else {
+						b.ag.AllowToolForSession(call.Function.Name)
+					}
+					return true, ""
+				}
+				return false, "L2 极高危操作禁止记住，请重新输入 y 单次允许"
+			default:
+				return false, "用户在终端拒绝执行"
+			}
+		},
+	}
+
+	if !b.NonInteractive {
+		funcs.OnAskUser = func(ctx context.Context, req agent.AskUserRequest) (agent.AskUserResponse, error) {
+			b.printMu.Lock()
+			defer b.printMu.Unlock()
+			b.resetReasoningLocked()
+			answers := make(map[string]string, len(req.Questions))
+			for idx, q := range req.Questions {
+				if ctx.Err() != nil {
+					return agent.AskUserResponse{}, ctx.Err()
+				}
+				modeLabel := "单选"
+				hint := "请输入编号或自定义内容，回车默认第 1 项"
+				if q.MultiSelect {
+					modeLabel = "多选"
+					hint = "可输入多个编号(逗号/空格分隔)或自定义内容，回车默认第 1 项"
+				}
+				fmt.Fprintf(b.out, "\n[需要确认 %d/%d · %s] %s\n", idx+1, len(req.Questions), modeLabel, q.Question)
+				for i, opt := range q.Options {
+					fmt.Fprintf(b.out, "  %d) %s\n", i+1, opt)
+				}
+				fmt.Fprintf(b.out, "(%s) > ", hint)
+				line, _ := b.in.ReadString('\n')
+				if ctx.Err() != nil {
+					return agent.AskUserResponse{}, ctx.Err()
+				}
+				answers[q.Question] = ParseAskAnswer(line, q)
+			}
+			return agent.AskUserResponse{Answers: answers}, nil
+		}
+
+		funcs.OnApprovePlan = func(ctx context.Context, plan string) (bool, string) {
+			b.printMu.Lock()
+			defer b.printMu.Unlock()
+			b.resetReasoningLocked()
+			fmt.Fprintf(b.out, "\n[规划审批]\n%s\n", plan)
+			fmt.Fprint(b.out, "[y] 批准并执行 / [N] 拒绝（或直接输入修改意见）: ")
+			line, _ := b.in.ReadString('\n')
+			if ctx.Err() != nil {
+				return false, "运行已中断"
+			}
+			raw := strings.TrimSpace(line)
+			switch strings.ToLower(raw) {
+			case "y", "yes":
+				return true, ""
+			case "", "n", "no":
+				return false, "用户在终端拒绝了当前计划"
+			default:
+				return false, raw
+			}
+		}
+	}
+
+	b.ag.SetInteractionHandler(funcs)
+}
+
+// ParseAskAnswer 解析终端用户输入为结构化回答，支持单选/多选序号（1-based）及自定义文本。
+func ParseAskAnswer(input string, q agent.UserQuestion) string {
+	trimmed := strings.TrimSpace(input)
+	if trimmed == "" {
+		if len(q.Options) > 0 {
+			return q.Options[0]
+		}
+		return "已跳过"
+	}
+	if q.MultiSelect {
+		parts := strings.FieldsFunc(trimmed, func(r rune) bool {
+			return r == ',' || r == '，' || r == '、' || r == ' ' || r == '\t'
+		})
+		seen := make(map[string]bool, len(parts))
+		picked := make([]string, 0, len(parts))
+		for _, p := range parts {
+			p = strings.TrimSpace(p)
+			if p == "" {
+				continue
+			}
+			val := p
+			if idx, err := strconv.Atoi(p); err == nil && idx >= 1 && idx <= len(q.Options) {
+				val = q.Options[idx-1]
+			}
+			if !seen[val] {
+				seen[val] = true
+				picked = append(picked, val)
+			}
+		}
+		if len(picked) > 0 {
+			return strings.Join(picked, "、")
+		}
+	}
+	if idx, err := strconv.Atoi(trimmed); err == nil && idx >= 1 && idx <= len(q.Options) {
+		return q.Options[idx-1]
+	}
+	return trimmed
+}
+
+func (b *Bridge) resetReasoningLocked() {
+	if b.inReasoning {
+		fmt.Fprint(b.out, "\033[0m\n")
+		b.inReasoning = false
+	}
+}
+
+// newRepl 创建基于 readline 的 REPL 实例。
+func newRepl() (*readline.Instance, error) {
+	return readline.NewEx(&readline.Config{
+		Prompt:            "\x1b[1;37mflintway>\x1b[0m ",
+		InterruptPrompt:   "^C",
+		EOFPrompt:         "bye",
+		HistorySearchFold: true,
+	})
+}
+
+// readlineInterrupt 返回 readline 的中断错误，供 RunREPL 判断使用。
+func readlineInterrupt() error {
+	return readline.ErrInterrupt
+}
+
+// printRunState 把 Core 运行态推到终端。
+func (b *Bridge) printRunState(st agent.RunStatus) {
+	b.printMu.Lock()
+	defer b.printMu.Unlock()
+	phase := string(st.Phase)
+	if b.Plain {
+		fmt.Fprintf(b.out, "[run] phase=%s step=%d/%d queue=%d\n", phase, st.Step, st.MaxStep, st.QueueLen)
+		return
+	}
+	fmt.Fprintf(b.out, "\x1b[36m[run]\x1b[0m phase=\x1b[33m%s\x1b[0m step=\x1b[33m%d/%d\x1b[0m queue=\x1b[33m%d\x1b[0m\n", phase, st.Step, st.MaxStep, st.QueueLen)
+}
+
+// printQueue 把队列变化推到终端。
+func (b *Bridge) printQueue(qs []agent.QueuedInput) {
+	b.printMu.Lock()
+	defer b.printMu.Unlock()
+	if len(qs) == 0 {
+		return
+	}
+	if b.Plain {
+		fmt.Fprintf(b.out, "[queue] pending=%d\n", len(qs))
+		return
+	}
+	fmt.Fprintf(b.out, "\x1b[34m[queue]\x1b[0m pending=\x1b[33m%d\x1b[0m\n", len(qs))
+}
+
+// printToolEvent 把工具执行事件推到终端。
+func (b *Bridge) printToolEvent(d agent.ToolEventData) {
+	b.printMu.Lock()
+	defer b.printMu.Unlock()
+	b.resetReasoningLocked()
+	if b.Plain {
+		fmt.Fprintf(b.out, "[tool:%s] %s %s\n", d.Phase, d.Call.Function.Name, d.Detail)
+		return
+	}
+	fmt.Fprintf(b.out, "\x1b[35m[tool:%s]\x1b[0m \x1b[1m%s\x1b[0m %s\n", d.Phase, d.Call.Function.Name, d.Detail)
+}
+
+// printReasoning 把思考流推到终端。
+func (b *Bridge) printReasoning(t string) {
+	b.printMu.Lock()
+	defer b.printMu.Unlock()
+	if b.Plain {
+		fmt.Fprint(b.out, t)
+		return
+	}
+	if !b.inReasoning {
+		fmt.Fprint(b.out, "\x1b[90m")
+		b.inReasoning = true
+	}
+	fmt.Fprint(b.out, t)
+}
+
+// printFailover 把模型容灾切流推到终端。
+func (b *Bridge) printFailover(d agent.FailoverEvent) {
+	b.printMu.Lock()
+	defer b.printMu.Unlock()
+	b.resetReasoningLocked()
+	if b.Plain {
+		fmt.Fprintf(b.out, "[failover] %s -> %s reason=%s cooldown=%ds\n", d.FromModel, d.ToModel, d.Reason, d.CooldownSec)
+		return
+	}
+	fmt.Fprintf(b.out, "\x1b[31m[failover]\x1b[0m \x1b[1m%s\x1b[0m -> \x1b[1m%s\x1b[0m reason=%s cooldown=%ds\n", d.FromModel, d.ToModel, d.Reason, d.CooldownSec)
+}
+
+// printNotice 输出一行系统提示（经验自动沉淀等低优先级通知）。
+func (b *Bridge) printNotice(msg string) {
+	b.printMu.Lock()
+	defer b.printMu.Unlock()
+	if b.Plain {
+		fmt.Fprintf(b.out, "[notice] %s\n", msg)
+		return
+	}
+	fmt.Fprintf(b.out, "\x1b[2m[notice]\x1b[0m %s\n", msg)
+}
+
+// RunREPL 运行交互式 REPL，阻塞直到 /exit 或信号。
+func (b *Bridge) RunREPL(ctx context.Context) error {
+	rl, err := newRepl()
+	if err != nil {
+		return fmt.Errorf("创建 readline 失败: %w", err)
+	}
+	defer rl.Close()
+
+	fmt.Fprintf(b.out, "flintway %s — 工作区: %s （输入 /help 查看命令，/exit 退出）\n", b.ver, b.ag.WorkDir)
+
+	for {
+		select {
+		case <-ctx.Done():
+			fmt.Fprintln(b.out, "\n收到信号，退出。")
+			return nil
+		default:
+		}
+
+		line, err := rl.Readline()
+		if err != nil {
+			if err == readlineInterrupt() {
+				fmt.Fprintln(b.out, "\n^C，继续。")
+				continue
+			}
+			if err == io.EOF {
+				fmt.Fprintln(b.out, "bye")
+				return nil
+			}
+			log.Printf("readline 读取失败: %v", err)
+			continue
+		}
+
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+
+		// 命令以 / 开头，否则当作普通消息转发给 Core。
+		if strings.HasPrefix(line, "/") {
+			if handled, stop := b.handleCommand(ctx, line); handled {
+				if stop {
+					return nil
+				}
+				continue
+			}
+		}
+
+		if err := b.SendMessage(ctx, line); err != nil {
+			log.Printf("发送消息失败: %v", err)
+		}
+	}
+}
+
+// SendMessage 把普通消息转发给 Core 的流式聊天入口（避免重复打印 chunk 与最终汇总文本）。
+func (b *Bridge) SendMessage(ctx context.Context, text string) error {
+	runCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+
+	gotChunk := false
+	onChunk := func(chunk string) {
+		if chunk == "" {
+			return
+		}
+		b.printMu.Lock()
+		b.resetReasoningLocked()
+		gotChunk = true
+		fmt.Fprint(b.out, chunk)
+		b.printMu.Unlock()
+	}
+	b.mu.Lock()
+	atts := b.pendingAttachments
+	b.pendingAttachments = nil
+	b.mu.Unlock()
+
+	reply, err := b.ag.RunStreamWithAttachments(runCtx, text, atts, onChunk)
+	b.printMu.Lock()
+	b.resetReasoningLocked()
+	b.printMu.Unlock()
+	if err != nil {
+		if agent.IsInterrupted(err) {
+			fmt.Fprintln(b.out, "\n[中断] 运行已停止。")
+			return nil
+		}
+		return err
+	}
+	if !gotChunk && reply != "" {
+		fmt.Fprint(b.out, reply)
+	}
+	fmt.Fprintln(b.out)
+	return nil
+}
+
+// handleCommand 处理 / 开头的 CLI 命令。handled 表示已处理；stop 表示 REPL 应退出。
+func (b *Bridge) handleCommand(ctx context.Context, line string) (handled, stop bool) {
+	parts := strings.Fields(line)
+	cmd := strings.ToLower(parts[0])
+	args := parts[1:]
+
+	switch cmd {
+	case "/exit", "/quit":
+		return true, true
+	case "/help":
+		b.printHelp()
+		return true, false
+	case "/status":
+		b.printStatus()
+		return true, false
+	case "/session":
+		b.handleSession(args)
+		return true, false
+	case "/config":
+		b.handleConfig(args)
+		return true, false
+	case "/monitor":
+		b.printMonitor()
+		return true, false
+	case "/trace":
+		b.handleTrace(args)
+		return true, false
+	case "/summarize":
+		if err := b.ag.TrimWithSummary(ctx); err != nil {
+			fmt.Fprintf(b.out, "summarize 失败: %v\n", err)
+		} else {
+			fmt.Fprintln(b.out, "[summarize] 上下文已压缩。")
+		}
+		return true, false
+	case "/interrupt":
+		ok := b.ag.Interrupt("用户通过 /interrupt 中断")
+		fmt.Fprintf(b.out, "[interrupt] %v\n", ok)
+		return true, false
+	case "/pipeline":
+		b.handlePipeline(ctx, args)
+		return true, false
+	case "/whitelist":
+		b.handleWhitelist(args)
+		return true, false
+	case "/mcp":
+		b.handleMCP(args)
+		return true, false
+	case "/multiagent":
+		b.handleMultiAgent(args)
+		return true, false
+	case "/tool":
+		b.handleTool(args)
+		return true, false
+	case "/events":
+		b.printEvents()
+		return true, false
+	case "/model":
+		b.handleModel(args)
+		return true, false
+	case "/cd":
+		b.handleCD(args)
+		return true, false
+	case "/diff":
+		b.handleDiff(ctx, args)
+		return true, false
+	case "/ckpt":
+		b.handleCheckpoint(args)
+		return true, false
+	case "/dryrun":
+		b.handleDryRun(ctx, args)
+		return true, false
+	case "/replay":
+		b.handleReplay(ctx, args)
+		return true, false
+	case "/plan":
+		b.handlePlan(ctx, args)
+		return true, false
+	case "/ask":
+		b.handleAsk(ctx, args)
+		return true, false
+	case "/skills":
+		b.handleSkills(args)
+		return true, false
+	case "/mode":
+		b.handleMode(args)
+		return true, false
+	case "/lessons":
+		b.handleLessons(args)
+		return true, false
+	case "/rag":
+		b.handleRAG(ctx, args)
+		return true, false
+	case "/cache":
+		b.handleCache(args)
+		return true, false
+	case "/undo":
+		b.handleUndo()
+		return true, false
+	case "/rewind":
+		b.handleRewind(args)
+		return true, false
+	case "/audit":
+		b.handleAudit(args)
+		return true, false
+	case "/steps":
+		b.handleSteps()
+		return true, false
+	case "/tasks":
+		b.handleTasks(args)
+		return true, false
+	case "/prompt":
+		b.handlePrompt(args)
+		return true, false
+	case "/attach":
+		b.handleAttach(args)
+		return true, false
+	case "/queue":
+		b.handleQueue(args)
+		return true, false
+	case "/version":
+		fmt.Fprintf(b.out, "flintway %s\n", b.ver)
+		return true, false
+	default:
+		fmt.Fprintf(b.out, "未知命令: %s （输入 /help 查看命令列表）\n", cmd)
+		return true, false
+	}
+}
+
+// printHelp 打印命令帮助。
+
+
+// Compile-time interface check.
+var _ = tool.Tool(nil)

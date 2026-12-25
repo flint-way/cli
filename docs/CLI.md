@@ -1,0 +1,125 @@
+# flintway CLI 使用指南
+
+`flintway` 是 Flintway 的命令行终端入口（位于 [`cmd/cli/main.go`](../cmd/cli/main.go)），通过 [`internal/cli/bridge.go`](../internal/cli/bridge.go) 桥接底层 Core 引擎，提供全功能交互式 REPL、单次非交互执行，以及可选的伴生 HTTP+SSE 服务。
+
+---
+
+## 1. 架构定位
+
+- **默认纯终端直连 Core**：通过 `ag.Subscribe(...)` 订阅 Core `EventBus` 实时输出推理片段、工具执行、队列与故障转移事件，并由 `readline` 提供交互式终端循环。
+- **可选伴生 Web 服务**：传入 `-no-server=false` 时，会在后台拉起与 Web / Desktop 同源的 HTTP+SSE 服务（复用 `internal/server` 与 `internal/ui`，监听 `127.0.0.1:<port>`）。
+
+---
+
+## 2. 构建与快速启动
+
+```bash
+# 1. 启动交互式 REPL
+go run ./cmd/cli
+
+# 2. 单次非交互执行（执行完毕自动退出）
+go run ./cmd/cli -p "检查当前目录结构" -mode auto
+
+# 3. 启动伴生 HTTP+SSE 服务（随机端口，或指定 -port 8080）
+go run ./cmd/cli -no-server=false -port 8080
+
+# 4. 编译独立二进制（支持注入版本号）
+go build -ldflags "-X main.version=v1.0.0" -o flintway ./cmd/cli
+./flintway -version
+```
+
+---
+
+## 3. 命令行参数（Flags）
+
+| 参数 | 默认值 | 说明 |
+| :--- | :--- | :--- |
+| `-workdir` | 当前目录 | 指定工作区根目录 |
+| `-profile` | `cli` | 宿主 profile（`cli` / `desktop` / `web` / `host`）；`cli`、`desktop`、`host` 开启 `UnrestrictedFS` |
+| `-p` | `""` | 单次非交互指令（执行完毕后直接退出） |
+| `-mode` | `""` | 初始权限模式：`readonly` \| `ask` \| `fast` \| `auto` |
+| `-model` | `""` | 覆盖当前推理模型名称 |
+| `-plain` | `false` | 关闭 ANSI 颜色与样式 |
+| `-no-server` | `true` | 不启动 HTTP+SSE 服务（纯终端模式）；设为 `false` 时启动伴生服务 |
+| `-port` | `0` | HTTP+SSE 服务监听端口（`0` 表示随机端口，仅 `-no-server=false` 时生效） |
+| `-no-memory` | `false` | 禁用会话持久化记忆 |
+| `-no-rag` | `false` | 禁用本地 RAG 知识库 |
+| `-no-mcp` | `false` | 禁用 MCP 外部工具接入 |
+| `-no-multi` | `false` | 禁用多智能体协同 |
+| `-no-shell` | `false` | 禁用系统 Shell 工具 |
+| `-version` | `false` | 打印 `flintway <version>` 并退出 |
+
+---
+
+## 4. 交互式安全审批与钩子
+
+`MountInteractiveHooks()` 在交互模式下为终端挂载以下阻塞决策钩子：
+
+- **L1 常规风险审批**：提示 `[y] 允许本次` / `[a] 本会话记住此类操作`（按工具或细粒度 `ScopeKey` 放行） / `[N] 拒绝`。
+  - 在 **`fast` 模式**下首次触发 L1 时，额外提供 `[f] 放行本会话全部非高危`。
+- **L2 极高危审批**：强制提示 `[y] 允许本次` / `[N] 拒绝`，**禁止记住**（`auto` 模式下仍逐次审批）。
+- **结构化提问与计划审批**：交互模式下挂载 `OnAskUserWithContext` 与规划审批钩子，支持选项编号与自定义文本回答。
+- **非交互模式（`-p`）**：默认拒绝所有需要审批的高风险操作（可配合 `-mode auto` 自动放行 L1，L2 仍受拦截），且不挂载 `OnAskUserWithContext`（沿用 Core 文本提问降级）。
+
+---
+
+## 5. 斜杠命令参考
+
+在交互式 REPL 中输入以 `/` 开头的指令即可触发对应控制能力；其余文本将作为普通消息发送给 Core 流式对话。
+
+### 5.1 基础与控制
+| 命令 | 说明 |
+| :--- | :--- |
+| `/help` | 显示完整命令帮助 |
+| `/exit` / `/quit` | 退出 CLI |
+| `/status` | 查看当前运行态（phase/step/queue）、权限模式、白名单、工作区与会话 ID |
+| `/interrupt` | 中断当前正在执行的运行 |
+| `/version` | 查看 `flintway` 版本信息 |
+
+### 5.2 工作区、权限与配置
+| 命令 | 说明 |
+| :--- | :--- |
+| `/cd <path>` | 切换工作区目录 |
+| `/mode [readonly\|ask\|fast\|auto]` | 查看或切换权限模式 |
+| `/config <get\|set> [k v]` | 查看或设置运行配置 |
+| `/prompt [get\|set <内容>]` | 查看或设置 System Prompt |
+| `/whitelist <add\|list\|clear> <scope>` | 管理会话级工具/作用域白名单 |
+
+### 5.3 模型与可观测
+| 命令 | 说明 |
+| :--- | :--- |
+| `/model <list\|use\|add\|remove\|remote\|fetch\|sync\|store\|health>` | 多模型端点管理、远端拉取/增量同步、持久化与健康探测 |
+| `/monitor` | 查看运行指标与模型健康状态 |
+| `/trace <list\|read>` | 查看或读取运行轨迹 |
+| `/audit [n]` | 查看最近 `n` 条脱敏安全审计日志 |
+| `/events` | 查看最近事件订阅状态 |
+| `/tool list` | 列出当前已注册工具 |
+
+### 5.4 会话与时间旅行
+| 命令 | 说明 |
+| :--- | :--- |
+| `/session <list\|new\|switch\|rename\|delete\|id>` | 会话管理（列表、新建、切换、重命名、删除、查看当前 ID） |
+| `/ckpt <save\|restore\|list\|fork>` | 检查点时间旅行（保存、回退、列表、分叉新会话） |
+| `/dryrun <get\|set\|list\|commit\|discard\|verify>` | 预演沙箱开关、暂存列表查看、原子提交（若配置 `.flintway/verify.json` 则提交后自动验证，失败回滚全部文件并打印明细）、丢弃；`verify` 查看当前验证命令，`verify reload` 重载 |
+| `/replay <list\|run\|show\|diff\|compare> [run_id] [--model m] [--prompt p] [--tools a,b] [--max n] [--worktree] [--keep]` | 轨迹回放：`list` 列出最近轨迹与已存回放；`run` 用原参数（或指定变体）真跑一条轨迹并落盘指标；`compare` 原参数 + 变体各跑一次直接给 diff（工具序列分叉点、文件集合差异、Δsteps/Δtokens/Δcost、答案相似度）；`show` 看回放详情；`diff` 回放 vs 原始 run 或回放 vs 回放；`--worktree` 在隔离 git worktree 里跑，`--keep` 保留现场。回放子 Agent 无人值守隔离：Auto 权限、不继承审批钩子 / 会话白名单 / 记忆 / RAG / 子 Agent；L2 极高危操作自动拒绝并记入 `traces/replays/audit.jsonl` |
+| `/rewind [n]` | 回退对话到第 `n` 轮之前 |
+| `/undo` | 撤销最近一次磁盘文件改动 |
+| `/diff [path]` | 查看工作区 Git 差异 |
+| `/summarize` | 触发上下文压缩（软着陆总结） |
+
+### 5.5 协作、任务与扩展
+| 命令 | 说明 |
+| :--- | :--- |
+| `/plan <on\|off\|status\|submit> [计划]` | 规划模式开关、状态查看与提交审批 |
+| `/ask submit <问题>` | 结构化提问测试 |
+| `/steps` | 查看当前任务步骤清单 |
+| `/tasks [list\|status <id>\|kill <id>]` | 后台进程任务管理 |
+| `/queue [list\|add <msg>\|clear]` | 运行中插队消息队列管理 |
+| `/attach [<path>\|list\|clear]` | 附加图片或文件附件 |
+| `/pipeline <json>` | 运行 DAG 质检流水线 |
+| `/lessons [add\|del\|关键词]` | 跨会话经验记忆管理 |
+| `/rag [dir]` | 查看或重载本地 RAG 知识库 |
+| `/cache [clear]` | 查看或清空只读工具缓存 |
+| `/skills` | 查看技能注册表状态 |
+| `/mcp <enable\|close>` | 启用或关闭外部 MCP 连接 |
+| `/multiagent <enable>` | 多智能体开关 |
