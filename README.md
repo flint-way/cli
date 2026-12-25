@@ -1,162 +1,74 @@
 <div align="center">
-  <a href="https://github.com/flint-way/cli">
-    <img src="docs/hero.svg" alt="Flintway CLI Hero Banner" width="100%" />
-  </a>
+  <img src="docs/hero.svg" alt="flintway" width="100%" />
 
-  <p align="center">
-    <strong>Pure Go autonomous terminal agent &amp; interactive REPL for Flintway — zero HTTP or frontend dependencies, inline L1/L2 approval, 60+ slash commands, and single-shot CI automation.</strong>
+  <p>
+    <strong>A local-first terminal engineering agent in a single Go binary.</strong>
   </p>
 
-  <p align="center">
-    <a href="https://go.dev/"><img src="https://img.shields.io/badge/Go-1.27+-18181b?style=flat-square&logo=go&logoColor=white" alt="Go 1.27+" /></a>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-f59e0b?style=flat-square" alt="MIT License" /></a>
-    <a href="https://github.com/flint-way/core"><img src="https://img.shields.io/badge/Core-flint--way%2Fcore-18181b?style=flat-square" alt="Powered by flint-way/core" /></a>
-    <a href="https://github.com/flint-way/cli/stargazers"><img src="https://img.shields.io/github/stars/flint-way/cli?style=flat-square&color=18181b&labelColor=27272a" alt="GitHub Stars" /></a>
+  <p>
+    <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a> · <a href="docs/CLI.md">CLI Reference</a>
   </p>
 
-  <p align="center">
-    <strong>English</strong> | <a href="README.zh-CN.md">简体中文</a>
-  </p>
-
-  <p align="center">
-    <a href="#features">Features</a> ·
-    <a href="#terminal-interaction-flow">Architecture</a> ·
-    <a href="#quick-start">Quick Start</a> ·
-    <a href="#cli-flags--slash-commands">Reference</a> ·
-    <a href="#roadmap">Roadmap</a>
-  </p>
+  <br />
+  <img src="docs/demo.gif" alt="flintway terminal demo" width="860" />
 </div>
-
----
-
-## Flintway Ecosystem
-
-| Repository | Role | Link |
-| :--- | :--- | :--- |
-| **`flint-way/core`** | Pure Go agent kernel & SDK | [github.com/flint-way/core](https://github.com/flint-way/core) |
-| **`flint-way/cli`** | Standalone terminal REPL & CLI (**this repo**) | [github.com/flint-way/cli](https://github.com/flint-way/cli) |
-| **`flint-way/web`** | Sandboxed Web workspace & REST/SSE server | [github.com/flint-way/web](https://github.com/flint-way/web) |
-| **`flint-way/app`** | Native Wails v3 desktop application | [github.com/flint-way/app](https://github.com/flint-way/app) |
-
----
-
-## Features
-
-- **Zero HTTP / UI Bloat**: Compiled straight against [`github.com/flint-way/core`](https://github.com/flint-way/core) via `internal/runtime/runtime.go` and `internal/cli/bridge.go`. Fast startup, tiny binary, pure terminal UX.
-- **Full Developer Host Power**: Unrestricted filesystem access, system shell execution, background task orchestration, `git` & system inspection, clipboard/open-target tools, and 7-stage `hooks.json`.
-- **Interactive L1 / L2 Safety Prompts**:
-  - **L1 Elevated**: `[y]` allow once · `[a]` remember for this session (per tool or `ScopeKey`) · `[f]` allow all non-critical in `fast` mode · `[N]` deny.
-  - **L2 Critical**: Always requires explicit `[y]` / `[N]` — **never remembered**, even in `auto` mode.
-- **60+ Slash Commands & CI Mode**: Manage sessions, time-travel checkpoints, dry-run diffs + `.flintway/verify.json` rollback, counterfactual `/replay compare`, models, MCP servers, and skills in the `flintway>` REPL, or run `-p "..."` in scripts.
-
----
-
-## Terminal Interaction Flow
-
-```mermaid
-sequenceDiagram
-    participant Dev as "Developer (Terminal)"
-    participant REPL as "flintway REPL & Bridge"
-    participant Core as "flint-way/core Engine"
-
-    Dev->>REPL: "Enter prompt or /command"
-    REPL->>Core: "ag.Run(ctx, input)"
-    Core-->>REPL: "EventContentDelta / EventToolCallStart (EventBus)"
-    REPL-->>Dev: "Stream tokens & tool diffs"
-    Core->>REPL: "ConfirmTool (L1 / L2 Risk Tier)"
-    REPL-->>Dev: "Prompt [y/a/f/N] via readline"
-    Dev->>REPL: "y"
-    REPL-->>Core: "ConfirmDecision{Allowed: true}"
-    Core-->>REPL: "EventDone + Metrics & Checkpoint"
-    REPL-->>Dev: "Print summary & return to flintway> prompt"
-```
-
-### Terminal Preview
-
-```text
-flintway v1.0.0 — workspace: /repo/service (type /help for commands, /exit to quit)
-flintway> audit auth middleware and run tests
-▸ grep_search "VerifyToken" in internal/auth
-▸ edit_file internal/auth/guard.go (+18 -4)
-[L1] Allow run_command "go test ./..."? [y] once / [a] session / [N] deny: y
-✓ go test ./... passed (0.42s)
-flintway> /dryrun commit
-✓ Committed 2 staged files and verified via .flintway/verify.json
-flintway> /replay compare run-1042 --model claude-sonnet
-```
-
----
 
 ## Quick Start
 
+Requires Go 1.27+.
+
 ```bash
-# 1. Configure .env
-cat > .env <<'EOF'
-BASE_URL=https://openrouter.ai/api/v1
-API_KEY=sk-xxx
-MODEL=your_default_model
-MODELS=backup_model_1,backup_model_2
-EOF
-
-# 2. Interactive REPL
-go run ./cmd/flintway
-
-# 3. Single-shot non-interactive automation
-go run ./cmd/flintway -p "Inspect this repository and list potential race conditions" -mode auto
-
-# 4. Build standalone binary
-go build -ldflags "-X main.version=v1.0.0" -o flintway ./cmd/flintway
-./flintway -version
+go install ./cmd/flintway
+flintway -init
+flintway
 ```
 
----
+Single-shot, Unix pipes, and CI automation:
 
-## CLI Flags & Slash Commands
+```bash
+git diff | flintway -p "Review this diff for regressions" -mode readonly -json
+flintway -p "Fix failing tests in ./internal/auth" -mode auto -stream-json
+flintway -p "Explain this screenshot" -attach error.png
+```
 
-<details>
-<summary><strong>Click to expand flags &amp; key slash commands</strong></summary>
+## Master Mode: Real-Time Preemption
 
-### Flags
+Enable `-master` or `/master on` to **interrupt an active run the moment you type a new instruction** and pivot immediately—no waiting for long tool loops to finish. You can also cut in once with `/preempt <msg>` or queue follow-up prompts via `/queue`.
 
-| Flag | Default | Description |
-| :--- | :--- | :--- |
-| `-workdir` | `.` | Target workspace directory |
-| `-p` | `""` | Single-shot non-interactive prompt (runs and exits) |
-| `-mode` | `""` | Initial permission mode (`readonly` \| `ask` \| `fast` \| `auto`) |
-| `-model` | `""` | Override active reasoning model |
-| `-plain` | `false` | Disable ANSI colors, streaming Markdown styling, and spinner |
-| `-json` | `false` | Output structured JSON (`CLIJSONResult`) for CI / Unix pipelines |
-| `-stream-json` | `false` | Output real-time NDJSON event stream (requires `-p` or piped stdin) |
-| `-attach` | `""` | Pre-attach files or images (repeatable or comma-separated) |
-| `-resume` | `false` | Automatically resume the most recent non-empty persisted session |
-| `-session` | `""` | Resume a specific session ID (takes precedence over `-resume`) |
-| `-timeout` | `10m` | Single-turn inference timeout (Go duration, e.g. `5m`, `30m`) |
-| `-init` | `false` | Run interactive init wizard (`~/.flintway/.env` & `.flintway/verify.json`) and exit |
-| `-master` | `false` | Enable Master Mode (immediate barge-in preemption while running) |
-| `-completion` | `""` | Print shell completion script (`bash` \| `zsh` \| `fish` \| `pwsh`) |
-| `-no-memory` | `false` | Disable session persistence |
-| `-no-rag` | `false` | Disable local RAG knowledge base |
-| `-no-mcp` | `false` | Disable MCP external tools |
-| `-no-multi` | `false` | Disable multi-agent orchestration |
-| `-no-shell` | `false` | Disable system shell tool |
-| `-version` | `false` | Print version and exit |
+<div align="center">
+  <img src="docs/master-demo.gif" alt="flintway master mode real-time preemption demo" width="860" />
+</div>
 
-### Selected Slash Commands
+## Capabilities
 
-- `/mode [readonly|ask|fast|auto]` — Inspect or switch permission mode
-- `/session <list|new|switch|rename|delete|id>` — Manage persisted sessions
-- `/dryrun <get|set|list|commit|discard|verify>` — Stage writes, inspect diffs, and commit with `.flintway/verify.json` rollback
-- `/checkpoint <save|list|restore|branch|diff>` — Time-travel checkpoints and session branching
-- `/replay <list|run|compare>` — Counterfactual trace replay and A/B diffing
-- `/audit [n|replay]` — View redacted security audit logs or replay policy decisions
+| Capability | Details |
+| :--- | :--- |
+| **Dry-Run & Atomic Rollback** | Stage edits with `/dryrun` and inspect colored diffs; `/dryrun commit` runs `.flintway/verify.json` and **atomically rolls back all files on failure**. Pair with `/undo`, `/ckpt` branching, and `/rewind`. |
+| **Isolated Replay & A/B Compare** | Re-run past traces unattended in an isolated `git worktree` via `/replay compare --worktree` to compare models or prompts—with divergence points, file diffs, `Δsteps / Δtokens / Δcost`, and similarity scores. |
+| **L2 Hard Guardrails** | Four modes (`readonly`, `ask`, `fast`, `auto`). L1 actions support once, scoped session allowlist, or `fast` approval; **L2 critical actions always require explicit `[y]/[N]` and can never be remembered**, even in `auto` mode. |
+| **Zero-Token Shell & Terminal UX** | Run `!cmd` in your local shell with zero tokens and `@path` to auto-inject files or images. Includes `\` / `"""` multiline input, persistent history, live ANSI Markdown, TTY spinner, and completions for `bash` / `zsh` / `fish` / `pwsh`. |
+| **Unix / CI & Extensible Toolchain** | Native `stdin` piping, `-attach`, `-json` / `-stream-json` (NDJSON), and standard exit codes (`0` / `1` / `2` / `130`), plus `/plan`, `/lessons`, `/rag`, `/skills`, `/mcp`, 7-stage `hooks.json`, and `/multiagent`. |
 
-Full reference: [docs/CLI.md](docs/CLI.md).
+## Common Commands
 
-</details>
+| Command / Syntax | Description |
+| :--- | :--- |
+| `/master` `/preempt` `/queue` | Toggle Master Mode, preempt active run immediately, or queue messages |
+| `!cmd` / `@path` | Run local shell with zero tokens / auto-inject file content or image attachment |
+| `/dryrun` `/undo` `/diff` | Dry-run sandbox, verify-and-commit with atomic rollback, undo, Git diff |
+| `/mode` `/whitelist` `/audit` | Permission modes (`readonly` / `ask` / `fast` / `auto`), allowlist, redacted audit log |
+| `/session` `/ckpt` `/rewind` | Multi-session persistence (`-resume`), checkpoint branching, turn rewind |
+| `/model` `/replay` | Model endpoint management, health checks, isolated `worktree` A/B replay |
+| `/plan` `/steps` `/tasks` | Plan approval, task checklist, and background process management |
+| `/mcp` `/rag` `/skills` `/lessons` | Connect MCP servers, local RAG, skills registry, and cross-session lessons |
 
----
+See the [Full CLI Reference](docs/CLI.md) for all flags, slash commands, and exit codes.
 
-## Verification
+## Privacy & Security
+
+Runs entirely on your machine and connects directly to your configured model endpoint with no telemetry relay. Sessions, audit logs, and `.env` stay under `~/.flintway/`.
+
+## Development
 
 ```bash
 go vet ./...
@@ -164,28 +76,6 @@ go build ./...
 go test ./... -count=1
 ```
 
-## Roadmap
-
-- [x] Pure Go REPL (`readline`) with `/` subcommand & dynamic `@file` completion, multiline input (`\` / `"""`), `!cmd` local shell, and `@file` context auto-injection
-- [x] Streaming Markdown styling, single-line TTY spinner, dynamic status prompt, and per-turn token/duration summary
-- [x] Unified interactive approval input channel, Master Mode (`/master`, `/preempt`), and `-p` / `stdin` / `-json` / `-stream-json` NDJSON CI automation
-- [x] 60+ slash commands covering dry-run, checkpoints, `/replay compare` A/B table, `/copy`, `/export`, `/clear`, and `/init`
-- [x] Shell autocompletion scripts (`-completion bash|zsh|fish|pwsh`), `-attach`, `-session`, `-timeout`, and `-init` project wizard
-
-## Contributing
-
-Issues and Pull Requests are welcome! Please run `go test ./... -count=1` before submitting.
-
 ## License
 
-Licensed under the [MIT License](LICENSE).
-
-## Star History
-
-<a href="https://star-history.com/#flint-way/cli&Date">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=flint-way/cli&type=Date&theme=dark" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=flint-way/cli&type=Date" />
-    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=flint-way/cli&type=Date" />
-  </picture>
-</a>
+[MIT](LICENSE)
