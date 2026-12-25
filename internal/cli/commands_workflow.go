@@ -35,7 +35,10 @@ func (b *Bridge) printHelp() {
 	fmt.Fprintln(b.out, "  /preempt <msg>       立即抢占打断当前回答并转向新指令")
 	fmt.Fprintln(b.out, "  /queue [list|add <msg>|clear]  插队队列管理")
 	fmt.Fprintln(b.out, "  /attach [<path>|list|clear]    附加图片/文件附件")
-	fmt.Fprintln(b.out, "  /pipeline <json>     运行 DAG 质检流水线")
+	fmt.Fprintln(b.out, "  /copy                复制最近一轮回复到剪贴板")
+	fmt.Fprintln(b.out, "  /export [path]       导出当前会话正文为 Markdown")
+	fmt.Fprintln(b.out, "  /clear               清空终端屏幕")
+	fmt.Fprintln(b.out, "  /init                运行项目环境与校验配置向导")
 	fmt.Fprintln(b.out, "  /whitelist <add|list|clear> <scope>  会话白名单管理")
 	fmt.Fprintln(b.out, "  /mcp <enable|close>  MCP 接入管理")
 	fmt.Fprintln(b.out, "  /multiagent <enable> 多智能体开关")
@@ -51,6 +54,7 @@ func (b *Bridge) printHelp() {
 	fmt.Fprintln(b.out, "  /ask submit <问题>   结构化提问测试")
 	fmt.Fprintln(b.out, "  /skills              技能注册表状态")
 	fmt.Fprintln(b.out, "  /version             版本信息")
+	fmt.Fprintln(b.out, "提示：支持 `!cmd` 本地 Shell、行尾 `\\` 续行、`\"\"\"` 多行块及 `@path` 自动注入文件上下文。")
 	fmt.Fprintln(b.out, "其余输入作为普通消息转发给 Core 流式聊天。")
 }
 
@@ -79,11 +83,7 @@ func (b *Bridge) handleMCP(args []string) {
 			fmt.Fprintf(b.out, "MCP 已接入：%s\n", args[1])
 		}
 	case "close":
-		if err := b.ag.Close(); err != nil {
-			fmt.Fprintf(b.out, "关闭 Agent 失败: %v\n", err)
-		} else {
-			fmt.Fprintln(b.out, "[mcp] Agent 已关闭，MCP 连接已断开。")
-		}
+		fmt.Fprintln(b.out, "[mcp] 当前内核不支持热断开 MCP（避免误关后台任务与会话），请重启 CLI 或以 -no-mcp 参数启动。")
 	default:
 		fmt.Fprintf(b.out, "未知子命令: %s\n", args[0])
 	}

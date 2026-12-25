@@ -40,9 +40,14 @@ go build -ldflags "-X main.version=v1.0.0" -o flintway ./cmd/flintway
 | `-p` | `""` | 单次非交互指令（执行完毕后直接退出） |
 | `-mode` | `""` | 初始权限模式：`readonly` \| `ask` \| `fast` \| `auto` |
 | `-model` | `""` | 覆盖当前推理模型名称 |
-| `-plain` | `false` | 关闭 ANSI 颜色与样式 |
+| `-plain` | `false` | 关闭 ANSI 颜色与样式（以及流式 Markdown 着色与 Spinner） |
 | `-json` | `false` | 以结构化 JSON 输出执行结果（适用于 CI 与管道） |
+| `-stream-json` | `false` | 以 NDJSON 实时事件流输出执行过程（需配合 `-p` 或管道输入） |
+| `-attach` | `""` | 预挂载文件或图片附件（可重复传入或逗号分隔） |
 | `-resume` | `false` | 启动时自动恢复最近一次持久化会话 |
+| `-session` | `""` | 启动时恢复指定会话 ID（优先级高于 `-resume`） |
+| `-timeout` | `10m` | 单轮推理超时时间（Go 时长格式，如 `5m`、`30m`） |
+| `-init` | `false` | 运行项目初始化向导（配置 `~/.flintway/.env` 与工作区 `.flintway/verify.json`）并退出 |
 | `-master` | `false` | 启用主人模式（支持立即抢占打断） |
 | `-completion` | `""` | 输出 Shell 自动补全脚本：`bash` \| `zsh` \| `fish` \| `pwsh` |
 | `-no-memory` | `false` | 禁用会话持久化记忆 |
@@ -121,10 +126,20 @@ go build -ldflags "-X main.version=v1.0.0" -o flintway ./cmd/flintway
 | `/tasks [list\|status <id>\|kill <id>]` | 后台进程任务管理 |
 | `/queue [list\|add <msg>\|clear]` | 运行中插队消息队列管理 |
 | `/attach [<path>\|list\|clear]` | 附加图片或文件附件 |
-| `/pipeline <json>` | 运行 DAG 质检流水线 |
+| `/copy` | 复制最近一轮完整回复到系统剪贴板 |
+| `/export [path]` | 导出当前会话 User / Assistant 正文对话为 Markdown |
+| `/clear` | 清空终端屏幕 |
+| `/init` | 运行交互式项目环境与 `.flintway/verify.json` 初始化向导 |
 | `/lessons [add\|del\|关键词]` | 跨会话经验记忆管理 |
 | `/rag [dir]` | 查看或重载本地 RAG 知识库 |
 | `/cache [clear]` | 查看或清空只读工具缓存 |
 | `/skills` | 查看技能注册表状态 |
-| `/mcp <enable\|close>` | 启用或关闭外部 MCP 连接 |
+| `/mcp <enable\|close>` | 启用外部 MCP 连接 |
 | `/multiagent <enable>` | 多智能体开关 |
+
+### 5.6 交互输入增强与流式展示
+- **多行输入**：行尾单个 `\` 续行（切为 `... ` 提示符），或使用 `"""` 开启/闭合多行块（块内 `Ctrl+C` 仅取消当前块输入）。
+- **输入历史持久化**：自动保存在 `~/.flintway/history`（最多 1000 条，自动跳过空行与含敏感凭据的命令）。
+- **`!cmd` 本地 Shell**：以 `!` 开头直接在当前工作区通过本机 Shell 执行命令并实时输出，不经过 LLM（受 `-no-shell` 约束）。
+- **`@file` 自动上下文注入**：消息中的 `@relative/path` 会自动注入文本文件内容（单文件 64KB / 单轮 128KB 上限）；图片自动挂载为附件，二进制文件跳过并提示改用 `/attach`。
+- **动态状态提示符与流式反馈**：提示符实时显示 `[mode|model] dir>` 及 `[dryrun]`/`[plan]`/`[master]` 徽章；等待首字与工具执行期间显示单行 Spinner，支持轻量流式 Markdown 着色，并在每轮结束后打印耗时/工具数/Token 摘要行。

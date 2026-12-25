@@ -1,19 +1,22 @@
 package cli
 
 import (
-	"github.com/flint-way/core/agent"
-	"github.com/flint-way/core/tool"
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
-	"github.com/chzyer/readline"
 	"io"
 	"log"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/chzyer/readline"
+	"github.com/flint-way/core/agent"
+	"github.com/flint-way/core/tool"
 )
 
 // Bridge 把 Core Agent 暴露为 CLI 可调用的命令与事件订阅，完成 CLI 与 Core 的桥接。
@@ -30,6 +33,16 @@ type Bridge struct {
 	Glam               bool
 	Quiet              bool
 	NonInteractive     bool
+	AllowShell         bool
+	TurnTimeout        time.Duration
+	StreamJSON         bool
+
+	rlMu         sync.Mutex
+	activeRL     *readline.Instance
+	spinner      *cliSpinner
+	lastReply    string
+	turnTools    atomic.Int64
+	turnGotChunk atomic.Bool
 
 	captureMu    sync.Mutex
 	capturing    bool
@@ -50,10 +63,13 @@ func NewWithIO(ag *agent.Agent, version string, r io.Reader, w io.Writer) *Bridg
 		w = os.Stdout
 	}
 	b := &Bridge{
-		ag:  ag,
-		ver: version,
-		in:  bufio.NewReader(r),
-		out: w,
+		ag:          ag,
+		ver:         version,
+		in:          bufio.NewReader(r),
+		out:         w,
+		Glam:        isTTYWriter(w),
+		AllowShell:  true,
+		TurnTimeout: 10 * time.Minute,
 	}
 
 	// 订阅 Core 事件：运行态、队列变化都在终端上实时可见。
@@ -62,6 +78,15 @@ func NewWithIO(ag *agent.Agent, version string, r io.Reader, w io.Writer) *Bridg
 		case agent.EventRunState:
 			if st, ok := ev.Data.(agent.RunStatus); ok {
 				b.printRunState(st)
+				phase := string(st.Phase)
+				if phase != "idle" && phase != "done" && phase != "error" && !b.turnGotChunk.Load() {
+					b.mu.RLock()
+					sp := b.spinner
+					b.mu.RUnlock()
+					if sp != nil {
+						sp.Start("思考中...")
+					}
+				}
 			}
 		case agent.EventQueue:
 			if qs, ok := ev.Data.([]agent.QueuedInput); ok {
@@ -70,6 +95,7 @@ func NewWithIO(ag *agent.Agent, version string, r io.Reader, w io.Writer) *Bridg
 		case agent.EventTool:
 			if d, ok := ev.Data.(agent.ToolEventData); ok {
 				if d.Phase == "start" {
+					b.turnTools.Add(1)
 					b.captureMu.Lock()
 					if b.capturing {
 						b.captureTools = append(b.captureTools, d.Call.Function.Name)
@@ -77,6 +103,16 @@ func NewWithIO(ag *agent.Agent, version string, r io.Reader, w io.Writer) *Bridg
 					b.captureMu.Unlock()
 				}
 				b.printToolEvent(d)
+				b.mu.RLock()
+				sp := b.spinner
+				b.mu.RUnlock()
+				if sp != nil {
+					if d.Phase == "start" {
+						sp.Start("运行 " + d.Call.Function.Name + "...")
+					} else if d.Phase == "end" {
+						sp.Start("思考中...")
+					}
+				}
 			}
 		case agent.EventPreempt:
 			if d, ok := ev.Data.(agent.PreemptEventData); ok {
@@ -119,20 +155,25 @@ func (b *Bridge) MountInteractiveHooks() {
 			}
 			dec := b.ag.EvaluateToolRisk(call)
 			b.printMu.Lock()
-			defer b.printMu.Unlock()
+			b.stopSpinnerLocked()
 			b.resetReasoningLocked()
 			mode := b.ag.GetPermissionMode()
+			var prompt string
 			if dec.Tier == agent.RiskL2Critical || !dec.AllowSessionTrust {
-				fmt.Fprintf(b.out, "\n[L2 极高危·不可记住] %s (%s)\n参数: %s\n[y] 允许本次 / [N] 拒绝: ",
+				fmt.Fprintf(b.out, "\n[L2 极高危·不可记住] %s (%s)\n参数: %s\n",
 					call.Function.Name, dec.Reason, call.Function.Arguments)
+				prompt = "[y] 允许本次 / [N] 拒绝: "
 			} else if mode == agent.PermissionFast && !b.ag.IsFastL1Granted() {
-				fmt.Fprintf(b.out, "\n[L1 风险审批·快速模式] %s (%s)\n参数: %s\n[y] 允许本次 / [f] 放行本会话全部非高危 / [a] 记住此类 / [N] 拒绝: ",
+				fmt.Fprintf(b.out, "\n[L1 风险审批·快速模式] %s (%s)\n参数: %s\n",
 					call.Function.Name, dec.Reason, call.Function.Arguments)
+				prompt = "[y] 允许本次 / [f] 放行本会话全部非高危 / [a] 记住此类 / [N] 拒绝: "
 			} else {
-				fmt.Fprintf(b.out, "\n[L1 风险审批] %s (%s)\n参数: %s\n[y] 允许本次 / [a] 本会话记住此类操作 / [N] 拒绝: ",
+				fmt.Fprintf(b.out, "\n[L1 风险审批] %s (%s)\n参数: %s\n",
 					call.Function.Name, dec.Reason, call.Function.Arguments)
+				prompt = "[y] 允许本次 / [a] 本会话记住此类操作 / [N] 拒绝: "
 			}
-			line, _ := b.in.ReadString('\n')
+			b.printMu.Unlock()
+			line, _ := b.readInteractiveLine(prompt)
 			if ctx.Err() != nil {
 				return false, "运行已中断"
 			}
@@ -164,9 +205,6 @@ func (b *Bridge) MountInteractiveHooks() {
 
 	if !b.NonInteractive {
 		funcs.OnAskUser = func(ctx context.Context, req agent.AskUserRequest) (agent.AskUserResponse, error) {
-			b.printMu.Lock()
-			defer b.printMu.Unlock()
-			b.resetReasoningLocked()
 			answers := make(map[string]string, len(req.Questions))
 			for idx, q := range req.Questions {
 				if ctx.Err() != nil {
@@ -178,12 +216,15 @@ func (b *Bridge) MountInteractiveHooks() {
 					modeLabel = "多选"
 					hint = "可输入多个编号(逗号/空格分隔)或自定义内容，回车默认第 1 项"
 				}
+				b.printMu.Lock()
+				b.stopSpinnerLocked()
+				b.resetReasoningLocked()
 				fmt.Fprintf(b.out, "\n[需要确认 %d/%d · %s] %s\n", idx+1, len(req.Questions), modeLabel, q.Question)
 				for i, opt := range q.Options {
 					fmt.Fprintf(b.out, "  %d) %s\n", i+1, opt)
 				}
-				fmt.Fprintf(b.out, "(%s) > ", hint)
-				line, _ := b.in.ReadString('\n')
+				b.printMu.Unlock()
+				line, _ := b.readInteractiveLine(fmt.Sprintf("(%s) > ", hint))
 				if ctx.Err() != nil {
 					return agent.AskUserResponse{}, ctx.Err()
 				}
@@ -194,11 +235,11 @@ func (b *Bridge) MountInteractiveHooks() {
 
 		funcs.OnApprovePlan = func(ctx context.Context, plan string) (bool, string) {
 			b.printMu.Lock()
-			defer b.printMu.Unlock()
+			b.stopSpinnerLocked()
 			b.resetReasoningLocked()
 			fmt.Fprintf(b.out, "\n[规划审批]\n%s\n", plan)
-			fmt.Fprint(b.out, "[y] 批准并执行 / [N] 拒绝（或直接输入修改意见）: ")
-			line, _ := b.in.ReadString('\n')
+			b.printMu.Unlock()
+			line, _ := b.readInteractiveLine("[y] 批准并执行 / [N] 拒绝（或直接输入修改意见）: ")
 			if ctx.Err() != nil {
 				return false, "运行已中断"
 			}
@@ -263,14 +304,73 @@ func (b *Bridge) resetReasoningLocked() {
 	}
 }
 
+func (b *Bridge) stopSpinnerLocked() {
+	b.mu.RLock()
+	sp := b.spinner
+	b.mu.RUnlock()
+	if sp != nil {
+		sp.StopAndClearLocked()
+	}
+}
+
+func (b *Bridge) turnTimeout() time.Duration {
+	if b.TurnTimeout > 0 {
+		return b.TurnTimeout
+	}
+	return 10 * time.Minute
+}
+
+func (b *Bridge) readInteractiveLine(prompt string) (string, error) {
+	b.rlMu.Lock()
+	rl := b.activeRL
+	b.rlMu.Unlock()
+	if rl != nil {
+		rl.SetPrompt(prompt)
+		defer rl.SetPrompt(b.formatPrompt())
+		return rl.Readline()
+	}
+	b.printMu.Lock()
+	fmt.Fprint(b.out, prompt)
+	b.printMu.Unlock()
+	return b.in.ReadString('\n')
+}
+
+func (b *Bridge) prepareMessageWithAtFiles(text string) string {
+	if b.ag == nil {
+		return text
+	}
+	expanded, injected, attached, notices := expandAtFileMentions(b.ag.WorkDir, text, func(path string) error {
+		_, err := b.AttachFile(path)
+		return err
+	})
+	if !b.Quiet && !b.StreamJSON {
+		b.printMu.Lock()
+		b.stopSpinnerLocked()
+		if len(injected) > 0 {
+			fmt.Fprintf(b.out, "[context] 已注入 %d 个文件 (%s)\n", len(injected), strings.Join(injected, ", "))
+		}
+		if len(attached) > 0 {
+			fmt.Fprintf(b.out, "[context] 已自动附加图片 (%s)\n", strings.Join(attached, ", "))
+		}
+		for _, n := range notices {
+			fmt.Fprintln(b.out, n)
+		}
+		b.printMu.Unlock()
+	}
+	return expanded
+}
+
 // newRepl 创建基于 readline 的 REPL 实例。
-func newRepl(workDir string) (*readline.Instance, error) {
+func newRepl(workDirFn func() string, prompt string) (*readline.Instance, error) {
 	return readline.NewEx(&readline.Config{
-		Prompt:            "\x1b[1;37mflintway>\x1b[0m ",
-		InterruptPrompt:   "^C",
-		EOFPrompt:         "bye",
-		HistorySearchFold: true,
-		AutoComplete:      NewCompleter(workDir),
+		Prompt:                 prompt,
+		InterruptPrompt:        "^C",
+		EOFPrompt:              "bye",
+		HistoryFile:            defaultHistoryPath(),
+		HistoryLimit:           maxHistoryLimit,
+		DisableAutoSaveHistory: true,
+		HistorySearchFold:      true,
+		AutoComplete:           NewDynamicCompleter(workDirFn),
 	})
 }
 
@@ -286,6 +386,7 @@ func (b *Bridge) printRunState(st agent.RunStatus) {
 	}
 	b.printMu.Lock()
 	defer b.printMu.Unlock()
+	b.stopSpinnerLocked()
 	phase := string(st.Phase)
 	if b.Plain {
 		fmt.Fprintf(b.out, "[run] phase=%s step=%d/%d queue=%d\n", phase, st.Step, st.MaxStep, st.QueueLen)
@@ -304,6 +405,7 @@ func (b *Bridge) printQueue(qs []agent.QueuedInput) {
 	if len(qs) == 0 {
 		return
 	}
+	b.stopSpinnerLocked()
 	if b.Plain {
 		fmt.Fprintf(b.out, "[queue] pending=%d\n", len(qs))
 		return
@@ -318,6 +420,7 @@ func (b *Bridge) printToolEvent(d agent.ToolEventData) {
 	}
 	b.printMu.Lock()
 	defer b.printMu.Unlock()
+	b.stopSpinnerLocked()
 	b.resetReasoningLocked()
 	detail := FormatDiffANSI(d.Detail, b.Plain)
 	if b.Plain {
@@ -334,6 +437,7 @@ func (b *Bridge) printReasoning(t string) {
 	}
 	b.printMu.Lock()
 	defer b.printMu.Unlock()
+	b.stopSpinnerLocked()
 	if b.Plain {
 		fmt.Fprint(b.out, t)
 		return
@@ -352,6 +456,7 @@ func (b *Bridge) printFailover(d agent.FailoverEvent) {
 	}
 	b.printMu.Lock()
 	defer b.printMu.Unlock()
+	b.stopSpinnerLocked()
 	b.resetReasoningLocked()
 	if b.Plain {
 		fmt.Fprintf(b.out, "[failover] %s -> %s reason=%s cooldown=%ds\n", d.FromModel, d.ToModel, d.Reason, d.CooldownSec)
@@ -367,6 +472,7 @@ func (b *Bridge) printNotice(msg string) {
 	}
 	b.printMu.Lock()
 	defer b.printMu.Unlock()
+	b.stopSpinnerLocked()
 	if b.Plain {
 		fmt.Fprintf(b.out, "[notice] %s\n", msg)
 		return
@@ -380,6 +486,7 @@ func (b *Bridge) printPreempt(d agent.PreemptEventData) {
 	}
 	b.printMu.Lock()
 	defer b.printMu.Unlock()
+	b.stopSpinnerLocked()
 	b.resetReasoningLocked()
 	if b.Plain {
 		fmt.Fprintf(b.out, "[preempt] step=%d cleared=%d next=%q\n", d.Step, d.ClearedQueueCount, d.NewMessage)
@@ -394,6 +501,7 @@ func (b *Bridge) printSubAgent(d map[string]interface{}) {
 	}
 	b.printMu.Lock()
 	defer b.printMu.Unlock()
+	b.stopSpinnerLocked()
 	b.resetReasoningLocked()
 	phase, _ := d["phase"].(string)
 	role, _ := d["role"].(string)
@@ -429,8 +537,10 @@ func (b *Bridge) ResumeLatestSession() (string, bool) {
 // SendMessageCapture 执行单次非交互指令并捕获结构化结果（供 -json 模式输出）。
 func (b *Bridge) SendMessageCapture(ctx context.Context, text string) CLIJSONResult {
 	start := time.Now()
-	runCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	runCtx, cancel := context.WithTimeout(ctx, b.turnTimeout())
 	defer cancel()
+
+	text = b.prepareMessageWithAtFiles(text)
 
 	b.captureMu.Lock()
 	b.capturing = true
@@ -469,11 +579,19 @@ func (b *Bridge) SendMessageCapture(ctx context.Context, text string) CLIJSONRes
 
 // RunREPL 运行交互式 REPL，阻塞直到 /exit 或信号。
 func (b *Bridge) RunREPL(ctx context.Context) error {
-	rl, err := newRepl(b.ag.WorkDir)
+	rl, err := newRepl(func() string { return b.ag.WorkDir }, b.formatPrompt())
 	if err != nil {
 		return fmt.Errorf("创建 readline 失败: %w", err)
 	}
-	defer rl.Close()
+	b.rlMu.Lock()
+	b.activeRL = rl
+	b.rlMu.Unlock()
+	defer func() {
+		b.rlMu.Lock()
+		b.activeRL = nil
+		b.rlMu.Unlock()
+		_ = rl.Close()
+	}()
 
 	fmt.Fprintf(b.out, "flintway %s — 工作区: %s （输入 /help 查看命令，/exit 退出）\n", b.ver, b.ag.WorkDir)
 
@@ -485,8 +603,14 @@ func (b *Bridge) RunREPL(ctx context.Context) error {
 		default:
 		}
 
-		line, err := rl.Readline()
+		primaryPrompt := b.formatPrompt()
+		rl.SetPrompt(primaryPrompt)
+		line, err := readMultilineInput(rl, primaryPrompt)
 		if err != nil {
+			if errors.Is(err, errMultilineCanceled) {
+				fmt.Fprintln(b.out, "\n已取消当前多行输入。")
+				continue
+			}
 			if err == readlineInterrupt() {
 				fmt.Fprintln(b.out, "\n^C，继续。")
 				continue
@@ -501,6 +625,15 @@ func (b *Bridge) RunREPL(ctx context.Context) error {
 
 		line = strings.TrimSpace(line)
 		if line == "" {
+			continue
+		}
+		if shouldSaveHistory(line) {
+			_ = rl.SaveHistory(sanitizeHistoryEntry(line))
+		}
+
+		// `!cmd` 直接在本地 Shell 执行，不经过 LLM。
+		if strings.HasPrefix(line, "!") {
+			b.runLocalShell(ctx, line[1:])
 			continue
 		}
 
@@ -522,18 +655,44 @@ func (b *Bridge) RunREPL(ctx context.Context) error {
 
 // SendMessage 把普通消息转发给 Core 的流式聊天入口（避免重复打印 chunk 与最终汇总文本）。
 func (b *Bridge) SendMessage(ctx context.Context, text string) error {
-	runCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	runCtx, cancel := context.WithTimeout(ctx, b.turnTimeout())
 	defer cancel()
 
+	text = b.prepareMessageWithAtFiles(text)
+
+	start := time.Now()
+	metricsBefore := b.ag.GetMetrics()
+	b.turnTools.Store(0)
+	b.turnGotChunk.Store(false)
+
+	sp := newCLISpinner(b.out, &b.printMu, !b.Plain && !b.Quiet && !b.NonInteractive && isTTYWriter(b.out))
+	b.mu.Lock()
+	b.spinner = sp
+	b.mu.Unlock()
+	defer func() {
+		b.printMu.Lock()
+		sp.StopAndClearLocked()
+		b.printMu.Unlock()
+		b.mu.Lock()
+		b.spinner = nil
+		b.mu.Unlock()
+	}()
+	sp.Start("思考中...")
+
+	mdWriter := NewStreamMarkdownWriter(b.out, b.Plain || !b.Glam)
+	var chunkBuf strings.Builder
 	gotChunk := false
 	onChunk := func(chunk string) {
 		if chunk == "" {
 			return
 		}
 		b.printMu.Lock()
+		b.stopSpinnerLocked()
 		b.resetReasoningLocked()
+		b.turnGotChunk.Store(true)
 		gotChunk = true
-		fmt.Fprint(b.out, chunk)
+		chunkBuf.WriteString(chunk)
+		mdWriter.WriteChunk(chunk)
 		b.printMu.Unlock()
 	}
 	b.mu.Lock()
@@ -543,7 +702,9 @@ func (b *Bridge) SendMessage(ctx context.Context, text string) error {
 
 	reply, err := b.ag.RunStreamWithAttachments(runCtx, text, atts, onChunk)
 	b.printMu.Lock()
+	b.stopSpinnerLocked()
 	b.resetReasoningLocked()
+	mdWriter.Flush()
 	b.printMu.Unlock()
 	if err != nil {
 		if agent.IsInterrupted(err) {
@@ -553,9 +714,26 @@ func (b *Bridge) SendMessage(ctx context.Context, text string) error {
 		return err
 	}
 	if !gotChunk && reply != "" {
-		fmt.Fprint(b.out, reply)
+		b.printMu.Lock()
+		mdWriter.WriteChunk(reply)
+		mdWriter.Flush()
+		b.printMu.Unlock()
 	}
+	finalReply := reply
+	if finalReply == "" {
+		finalReply = chunkBuf.String()
+	}
+	b.mu.Lock()
+	b.lastReply = finalReply
+	b.mu.Unlock()
+
 	fmt.Fprintln(b.out)
+	if !b.Quiet {
+		metricsAfter := b.ag.GetMetrics()
+		inDelta := metricsAfter.PromptTokens - metricsBefore.PromptTokens
+		outDelta := metricsAfter.CompletionTokens - metricsBefore.CompletionTokens
+		fmt.Fprintln(b.out, formatTurnSummary(time.Since(start), int(b.turnTools.Load()), inDelta, outDelta, b.Plain))
+	}
 	return nil
 }
 
@@ -702,6 +880,18 @@ func (b *Bridge) handleCommand(ctx context.Context, line string) (handled, stop 
 		return true, false
 	case "/attach":
 		b.handleAttach(args)
+		return true, false
+	case "/copy":
+		b.handleCopy(ctx)
+		return true, false
+	case "/export":
+		b.handleExport(args)
+		return true, false
+	case "/clear":
+		b.handleClear()
+		return true, false
+	case "/init":
+		b.handleInit()
 		return true, false
 	case "/queue":
 		b.handleQueue(args)

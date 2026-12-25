@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"github.com/flint-way/core/agent"
 	"context"
 	"encoding/base64"
 	"fmt"
@@ -12,6 +11,10 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/flint-way/core/agent"
+	"github.com/flint-way/core/platform"
 )
 
 func (b *Bridge) handleSession(args []string) {
@@ -216,6 +219,45 @@ func (b *Bridge) handleRewind(args []string) {
 	fmt.Fprintf(b.out, "[rewind] 已回退到第 %d 轮之前，被撤回内容：%s\n", idx, rolled)
 }
 
+func (b *Bridge) AttachFile(path string) (agent.Attachment, error) {
+	target := strings.TrimSpace(path)
+	if target == "" {
+		return agent.Attachment{}, fmt.Errorf("附件路径不能为空")
+	}
+	if !filepath.IsAbs(target) && b.ag != nil && b.ag.WorkDir != "" {
+		target = filepath.Join(b.ag.WorkDir, target)
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		return agent.Attachment{}, fmt.Errorf("无法读取文件 %s: %w", target, err)
+	}
+	if info.IsDir() {
+		return agent.Attachment{}, fmt.Errorf("%s 是目录，不能作为附件", target)
+	}
+	const maxAttachBytes = 10 << 20
+	if info.Size() > maxAttachBytes {
+		return agent.Attachment{}, fmt.Errorf("文件过大（最大 10MB）：%d bytes", info.Size())
+	}
+	data, err := os.ReadFile(target)
+	if err != nil {
+		return agent.Attachment{}, fmt.Errorf("读取失败: %w", err)
+	}
+	mimeType := mime.TypeByExtension(filepath.Ext(target))
+	if mimeType == "" {
+		mimeType = http.DetectContentType(data)
+	}
+	att := agent.Attachment{
+		Name:   filepath.Base(target),
+		Mime:   mimeType,
+		Path:   target,
+		Base64: "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(data),
+	}
+	b.mu.Lock()
+	b.pendingAttachments = append(b.pendingAttachments, att)
+	b.mu.Unlock()
+	return att, nil
+}
+
 func (b *Bridge) handleAttach(args []string) {
 	if len(args) == 0 || args[0] == "list" {
 		b.mu.RLock()
@@ -238,37 +280,103 @@ func (b *Bridge) handleAttach(args []string) {
 		return
 	}
 	target := strings.Join(args, " ")
-	if !filepath.IsAbs(target) && b.ag.WorkDir != "" {
-		target = filepath.Join(b.ag.WorkDir, target)
-	}
-	info, err := os.Stat(target)
-	if err != nil || info.IsDir() {
-		fmt.Fprintf(b.out, "[attach] 无法读取文件 %s: %v\n", target, err)
-		return
-	}
-	const maxAttachBytes = 10 << 20
-	if info.Size() > maxAttachBytes {
-		fmt.Fprintf(b.out, "[attach] 文件过大（最大 10MB）：%d bytes\n", info.Size())
-		return
-	}
-	data, err := os.ReadFile(target)
+	att, err := b.AttachFile(target)
 	if err != nil {
-		fmt.Fprintf(b.out, "[attach] 读取失败: %v\n", err)
+		fmt.Fprintf(b.out, "[attach] %v\n", err)
 		return
 	}
-	mimeType := mime.TypeByExtension(filepath.Ext(target))
-	if mimeType == "" {
-		mimeType = http.DetectContentType(data)
-	}
-	att := agent.Attachment{
-		Name:   filepath.Base(target),
-		Mime:   mimeType,
-		Path:   target,
-		Base64: "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(data),
-	}
-	b.mu.Lock()
-	b.pendingAttachments = append(b.pendingAttachments, att)
+	b.mu.RLock()
 	cnt := len(b.pendingAttachments)
-	b.mu.Unlock()
+	b.mu.RUnlock()
 	fmt.Fprintf(b.out, "[attach] 已添加附件 %s (%s)，待发送共 %d 项。\n", att.Name, att.Mime, cnt)
+}
+
+func (b *Bridge) handleCopy(ctx context.Context) {
+	b.mu.RLock()
+	reply := b.lastReply
+	b.mu.RUnlock()
+	if strings.TrimSpace(reply) == "" {
+		fmt.Fprintln(b.out, "[copy] 暂无可复制的回复。")
+		return
+	}
+	if err := platform.WriteClipboard(ctx, reply); err != nil {
+		fmt.Fprintf(b.out, "[copy] 写入剪贴板失败: %v\n", err)
+		return
+	}
+	fmt.Fprintf(b.out, "[copy] 已复制最近回复到剪贴板 (%d bytes)。\n", len(reply))
+}
+
+func (b *Bridge) handleExport(args []string) {
+	sid := ""
+	title := "当前会话"
+	var msgs []agent.Message
+	if b.ag != nil {
+		sid = b.ag.CurrentSessionID()
+		if b.ag.MemoryStore != nil && sid != "" {
+			if se, ok := b.ag.MemoryStore.Get(sid); ok && se != nil {
+				if se.Title != "" {
+					title = se.Title
+				}
+				msgs = se.Messages
+			}
+		}
+		if len(msgs) == 0 {
+			msgs = b.ag.Messages
+		}
+	}
+
+	var md strings.Builder
+	fmt.Fprintf(&md, "# %s\n\n", title)
+	if sid != "" {
+		fmt.Fprintf(&md, "- Session ID: `%s`\n", sid)
+	}
+	fmt.Fprintf(&md, "- Exported At: %s\n\n---\n\n", time.Now().Format("2006-01-02 15:04:05"))
+
+	exportedCount := 0
+	for _, m := range msgs {
+		if m.Role != "user" && m.Role != "assistant" {
+			continue
+		}
+		content := strings.TrimSpace(m.Message)
+		if content == "" {
+			continue
+		}
+		if m.Role == "user" {
+			md.WriteString("## User\n\n")
+		} else {
+			md.WriteString("## Assistant\n\n")
+		}
+		md.WriteString(content)
+		md.WriteString("\n\n")
+		exportedCount++
+	}
+
+	outPath := strings.TrimSpace(strings.Join(args, " "))
+	if outPath == "" {
+		name := "flintway-session.md"
+		if sid != "" {
+			name = fmt.Sprintf("flintway-session-%s.md", sid)
+		}
+		outPath = name
+	}
+	if !filepath.IsAbs(outPath) && b.ag != nil && b.ag.WorkDir != "" {
+		outPath = filepath.Join(b.ag.WorkDir, outPath)
+	}
+	if err := os.MkdirAll(filepath.Dir(outPath), 0755); err != nil {
+		fmt.Fprintf(b.out, "[export] 创建目录失败: %v\n", err)
+		return
+	}
+	if err := os.WriteFile(outPath, []byte(md.String()), 0644); err != nil {
+		fmt.Fprintf(b.out, "[export] 写入失败: %v\n", err)
+		return
+	}
+	fmt.Fprintf(b.out, "[export] 已导出 %d 条对话到 %s\n", exportedCount, outPath)
+}
+
+func (b *Bridge) handleClear() {
+	if b.Plain {
+		fmt.Fprintln(b.out, "[clear] plain 模式下已忽略清屏。")
+		return
+	}
+	fmt.Fprint(b.out, "\x1b[2J\x1b[H")
 }

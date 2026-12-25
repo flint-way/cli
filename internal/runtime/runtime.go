@@ -50,8 +50,24 @@ func parseEnvIntDefault(key string, def int) int {
 	return n
 }
 
-func NewAgent(ctx context.Context, opts Options) (*agent2.Agent, error) {
+func loadEnvFiles(workDir string) {
+	if workDir != "" {
+		workEnv := filepath.Join(workDir, ".env")
+		if _, err := os.Stat(workEnv); err == nil {
+			_ = godotenv.Load(workEnv)
+		}
+	}
 	_ = godotenv.Load()
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		homeEnv := filepath.Join(home, ".flintway", ".env")
+		if _, err := os.Stat(homeEnv); err == nil {
+			_ = godotenv.Load(homeEnv)
+		}
+	}
+}
+
+func NewAgent(ctx context.Context, opts Options) (*agent2.Agent, error) {
+	loadEnvFiles(opts.WorkDir)
 
 	ag := agent2.NewAgent()
 	ag.Profile = "cli"

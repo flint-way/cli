@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/flint-way/cli/internal/cli"
 	"github.com/flint-way/cli/internal/runtime"
@@ -19,6 +21,22 @@ import (
 )
 
 var version = "dev"
+
+type multiStringFlag []string
+
+func (m *multiStringFlag) String() string {
+	return strings.Join(*m, ",")
+}
+
+func (m *multiStringFlag) Set(val string) error {
+	for _, part := range strings.Split(val, ",") {
+		p := strings.TrimSpace(part)
+		if p != "" {
+			*m = append(*m, p)
+		}
+	}
+	return nil
+}
 
 func readPipedStdin() (string, bool) {
 	info, err := os.Stdin.Stat()
@@ -48,7 +66,11 @@ func main() {
 		noShell        = flag.Bool("no-shell", false, "禁用系统 Shell")
 		plain          = flag.Bool("plain", false, "关闭 ANSI 颜色与样式")
 		jsonOut        = flag.Bool("json", false, "以结构化 JSON 输出执行结果（适用于 CI/管道）")
+		streamJSON     = flag.Bool("stream-json", false, "以 NDJSON 实时事件流输出执行过程（需配合 -p 或管道）")
 		resume         = flag.Bool("resume", false, "启动时自动恢复最近一次持久化会话")
+		sessionFlag    = flag.String("session", "", "启动时恢复指定会话 ID（优先级高于 -resume）")
+		timeoutFlag    = flag.Duration("timeout", 10*time.Minute, "单轮推理超时时间（例如 5m、30m）")
+		initFlag       = flag.Bool("init", false, "运行项目初始化向导（配置全局 .env 与工作区 verify.json）")
 		master         = flag.Bool("master", false, "启用主人模式（运行中支持立即抢占打断）")
 		completionFlag = flag.String("completion", "", "输出 Shell 自动补全脚本: bash | zsh | fish | pwsh")
 		prompt         = flag.String("p", "", "单次非交互指令（执行完毕后直接退出）")
@@ -56,6 +78,8 @@ func main() {
 		modelFlag      = flag.String("model", "", "覆盖当前推理模型名称")
 		version_       = flag.Bool("version", false, "打印版本并退出")
 	)
+	var attachFlags multiStringFlag
+	flag.Var(&attachFlags, "attach", "预挂载文件或图片附件（可重复或逗号分隔）")
 	flag.Parse()
 
 	if *version_ {
@@ -71,7 +95,33 @@ func main() {
 		fmt.Print(script)
 		os.Exit(0)
 	}
-	if *jsonOut {
+
+	if *workDir == "" {
+		wd, err := os.Getwd()
+		if err != nil {
+			log.Fatalf("获取当前目录失败: %v", err)
+		}
+		*workDir = wd
+	}
+
+	if *initFlag {
+		reader := bufio.NewReader(os.Stdin)
+		readLine := func(p string) (string, error) {
+			fmt.Print(p)
+			return reader.ReadString('\n')
+		}
+		if err := cli.RunInitWizard(*workDir, readLine, os.Stdout); err != nil {
+			fmt.Fprintf(os.Stderr, "初始化失败: %v\n", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+
+	if *jsonOut && *streamJSON {
+		fmt.Fprintln(os.Stderr, "参数冲突：-json 与 -stream-json 不能同时使用")
+		os.Exit(2)
+	}
+	if *jsonOut || *streamJSON {
 		log.SetOutput(os.Stderr)
 	}
 
@@ -85,12 +135,9 @@ func main() {
 		}
 	}
 
-	if *workDir == "" {
-		wd, err := os.Getwd()
-		if err != nil {
-			log.Fatalf("获取当前目录失败: %v", err)
-		}
-		*workDir = wd
+	if *streamJSON && effectivePrompt == "" {
+		fmt.Fprintln(os.Stderr, "参数错误：-stream-json 仅支持配合 -p 或标准输入管道使用")
+		os.Exit(2)
 	}
 
 	opts := runtime.DefaultOptions()
@@ -127,14 +174,33 @@ func main() {
 	}
 
 	b := cli.New(ag, version)
-	b.Plain = *plain || *jsonOut
-	b.Quiet = *jsonOut
+	b.Plain = *plain || *jsonOut || *streamJSON
+	b.Quiet = *jsonOut || *streamJSON
+	b.Glam = b.Glam && !b.Plain && !b.Quiet
+	b.AllowShell = !*noShell
+	b.TurnTimeout = *timeoutFlag
+	b.StreamJSON = *streamJSON
 	b.NonInteractive = effectivePrompt != ""
 	b.MountInteractiveHooks()
 
-	if *resume {
-		if title, ok := b.ResumeLatestSession(); ok && !*jsonOut {
+	if *sessionFlag != "" {
+		if err := ag.SwitchSession(*sessionFlag); err != nil {
+			fmt.Fprintf(os.Stderr, "恢复指定会话失败 (%s): %v\n", *sessionFlag, err)
+			os.Exit(2)
+		}
+		if !b.Quiet {
+			fmt.Fprintf(os.Stderr, "已恢复会话: %s\n", *sessionFlag)
+		}
+	} else if *resume {
+		if title, ok := b.ResumeLatestSession(); ok && !b.Quiet {
 			fmt.Fprintf(os.Stderr, "已恢复最近会话: %s\n", title)
+		}
+	}
+
+	for _, p := range attachFlags {
+		if _, err := b.AttachFile(p); err != nil {
+			fmt.Fprintf(os.Stderr, "预挂载附件失败 (%s): %v\n", p, err)
+			os.Exit(2)
 		}
 	}
 
@@ -142,6 +208,15 @@ func main() {
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
 
+		if *streamJSON {
+			if err := b.SendMessageStreamJSON(ctx, effectivePrompt); err != nil {
+				if agent.IsInterrupted(err) || errors.Is(ctx.Err(), context.Canceled) {
+					os.Exit(130)
+				}
+				os.Exit(1)
+			}
+			return
+		}
 		if *jsonOut {
 			res := b.SendMessageCapture(ctx, effectivePrompt)
 			enc := json.NewEncoder(os.Stdout)

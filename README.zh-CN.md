@@ -124,9 +124,14 @@ go build -ldflags "-X main.version=v1.0.0" -o flintway ./cmd/flintway
 | `-p` | `""` | 单次非交互指令（执行完毕后直接退出） |
 | `-mode` | `""` | 初始权限模式（`readonly` \| `ask` \| `fast` \| `auto`） |
 | `-model` | `""` | 覆盖当前推理模型 |
-| `-plain` | `false` | 关闭 ANSI 颜色与样式 |
+| `-plain` | `false` | 关闭 ANSI 颜色与样式（以及流式 Markdown 着色与 Spinner） |
 | `-json` | `false` | 以结构化 JSON 输出执行结果（适用于 CI 与 Unix 管道） |
+| `-stream-json` | `false` | 以 NDJSON 实时事件流输出执行过程（需配合 `-p` 或管道） |
+| `-attach` | `""` | 预挂载文件或图片附件（可重复或逗号分隔） |
 | `-resume` | `false` | 启动时自动恢复最近一次非空持久化会话 |
+| `-session` | `""` | 启动时恢复指定会话 ID（优先级高于 `-resume`） |
+| `-timeout` | `10m` | 单轮推理超时时间（如 `5m`、`30m`） |
+| `-init` | `false` | 运行初始化向导（写入 `~/.flintway/.env` 与 `.flintway/verify.json`）并退出 |
 | `-master` | `false` | 启用主人模式（运行中支持立即抢占打断） |
 | `-completion` | `""` | 输出 Shell 自动补全脚本（`bash` \| `zsh` \| `fish` \| `pwsh`） |
 | `-no-memory` | `false` | 禁用会话持久化记忆 |
@@ -161,10 +166,11 @@ go test ./... -count=1
 
 ## 路线图
 
-- [x] 纯 Go 交互式 REPL（`readline`），支持 `/` 与 `@file` 自动补全及彩色 ANSI Unified Diff 渲染
-- [x] 终端 L1 / L2 安全审批、主人模式（`/master`、`/preempt`）与 `-p` / `stdin` 管道 / `-json` CI 自动化
-- [x] 60+ 斜杠命令（Dry-Run、检查点、`/replay compare` A/B 对比表、审计重放）
-- [x] 主流 Shell 自动补全脚本（`-completion bash|zsh|fish|pwsh`）与 `-resume` 会话恢复
+- [x] 纯 Go 交互式 REPL（`readline`），支持 `/` 二级子命令与动态 `@file` 补全、多行输入（`\` / `"""`）、`!cmd` 本地 Shell 与 `@file` 自动上下文注入
+- [x] 轻量流式 Markdown 着色、单行等待 Spinner、动态状态提示符与单轮 Token/耗时摘要行
+- [x] 终端 L1 / L2 安全审批统一输入通道、主人模式（`/master`、`/preempt`）与 `-p` / `stdin` 管道 / `-json` / `-stream-json` NDJSON CI 自动化
+- [x] 60+ 斜杠命令（Dry-Run、检查点、`/replay compare` A/B 对比表、`/copy`、`/export`、`/clear`、`/init`）
+- [x] 主流 Shell 自动补全脚本（`-completion bash|zsh|fish|pwsh`）、`-attach`、`-session`、`-timeout` 与 `-init` 项目向导
 
 ## 参与贡献
 

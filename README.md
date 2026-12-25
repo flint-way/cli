@@ -124,9 +124,14 @@ go build -ldflags "-X main.version=v1.0.0" -o flintway ./cmd/flintway
 | `-p` | `""` | Single-shot non-interactive prompt (runs and exits) |
 | `-mode` | `""` | Initial permission mode (`readonly` \| `ask` \| `fast` \| `auto`) |
 | `-model` | `""` | Override active reasoning model |
-| `-plain` | `false` | Disable ANSI colors and styling |
+| `-plain` | `false` | Disable ANSI colors, streaming Markdown styling, and spinner |
 | `-json` | `false` | Output structured JSON (`CLIJSONResult`) for CI / Unix pipelines |
+| `-stream-json` | `false` | Output real-time NDJSON event stream (requires `-p` or piped stdin) |
+| `-attach` | `""` | Pre-attach files or images (repeatable or comma-separated) |
 | `-resume` | `false` | Automatically resume the most recent non-empty persisted session |
+| `-session` | `""` | Resume a specific session ID (takes precedence over `-resume`) |
+| `-timeout` | `10m` | Single-turn inference timeout (Go duration, e.g. `5m`, `30m`) |
+| `-init` | `false` | Run interactive init wizard (`~/.flintway/.env` & `.flintway/verify.json`) and exit |
 | `-master` | `false` | Enable Master Mode (immediate barge-in preemption while running) |
 | `-completion` | `""` | Print shell completion script (`bash` \| `zsh` \| `fish` \| `pwsh`) |
 | `-no-memory` | `false` | Disable session persistence |
@@ -161,10 +166,11 @@ go test ./... -count=1
 
 ## Roadmap
 
-- [x] Pure Go REPL (`readline`) with `/` & `@file` autocompletion and colored ANSI Unified Diffs
-- [x] Interactive L1 / L2 terminal approval, Master Mode (`/master`, `/preempt`), and `-p` / `stdin` / `-json` CI automation
-- [x] 60+ slash commands covering dry-run, checkpoints, `/replay compare` A/B table, and policy audit
-- [x] Shell autocompletion scripts (`-completion bash|zsh|fish|pwsh`) and `--resume` session recovery
+- [x] Pure Go REPL (`readline`) with `/` subcommand & dynamic `@file` completion, multiline input (`\` / `"""`), `!cmd` local shell, and `@file` context auto-injection
+- [x] Streaming Markdown styling, single-line TTY spinner, dynamic status prompt, and per-turn token/duration summary
+- [x] Unified interactive approval input channel, Master Mode (`/master`, `/preempt`), and `-p` / `stdin` / `-json` / `-stream-json` NDJSON CI automation
+- [x] 60+ slash commands covering dry-run, checkpoints, `/replay compare` A/B table, `/copy`, `/export`, `/clear`, and `/init`
+- [x] Shell autocompletion scripts (`-completion bash|zsh|fish|pwsh`), `-attach`, `-session`, `-timeout`, and `-init` project wizard
 
 ## Contributing
 
