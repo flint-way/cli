@@ -16,6 +16,7 @@ func (b *Bridge) printStatus() {
 		fmt.Fprintf(b.out, "  最后中断原因：%s\n", st.LastInterruptReason)
 	}
 	fmt.Fprintf(b.out, "权限模式：%s (runMode=%s)\n", b.ag.GetPermissionMode(), b.ag.GetRunMode())
+	fmt.Fprintf(b.out, "主人模式：%v\n", st.MasterMode)
 	fmt.Fprintf(b.out, "白名单工具：%v\n", b.ag.GetSessionAllowed())
 	fmt.Fprintf(b.out, "工作区：%s\n", b.ag.WorkDir)
 	fmt.Fprintf(b.out, "会话：%s\n", b.ag.CurrentSessionID())

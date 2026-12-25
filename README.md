@@ -125,6 +125,10 @@ go build -ldflags "-X main.version=v1.0.0" -o flintway ./cmd/flintway
 | `-mode` | `""` | Initial permission mode (`readonly` \| `ask` \| `fast` \| `auto`) |
 | `-model` | `""` | Override active reasoning model |
 | `-plain` | `false` | Disable ANSI colors and styling |
+| `-json` | `false` | Output structured JSON (`CLIJSONResult`) for CI / Unix pipelines |
+| `-resume` | `false` | Automatically resume the most recent non-empty persisted session |
+| `-master` | `false` | Enable Master Mode (immediate barge-in preemption while running) |
+| `-completion` | `""` | Print shell completion script (`bash` \| `zsh` \| `fish` \| `pwsh`) |
 | `-no-memory` | `false` | Disable session persistence |
 | `-no-rag` | `false` | Disable local RAG knowledge base |
 | `-no-mcp` | `false` | Disable MCP external tools |

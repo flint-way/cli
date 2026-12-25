@@ -19,7 +19,13 @@ go run ./cmd/flintway
 # 2. 单次非交互执行（执行完毕自动退出）
 go run ./cmd/flintway -p "检查当前目录结构" -mode auto
 
-# 4. 编译独立二进制（支持注入版本号）
+# 3. Unix 管道 + 结构化 JSON 输出（适用于 CI / Git Hooks）
+git diff | go run ./cmd/flintway -p "审阅本次变更风险" -mode readonly -json
+
+# 4. 生成 Shell 自动补全脚本
+go run ./cmd/flintway -completion pwsh
+
+# 5. 编译独立二进制（支持注入版本号）
 go build -ldflags "-X main.version=v1.0.0" -o flintway ./cmd/flintway
 ./flintway -version
 ```
@@ -71,6 +77,8 @@ go build -ldflags "-X main.version=v1.0.0" -o flintway ./cmd/flintway
 | `/exit` / `/quit` | 退出 CLI |
 | `/status` | 查看当前运行态（phase/step/queue）、权限模式、白名单、工作区与会话 ID |
 | `/interrupt` | 中断当前正在执行的运行 |
+| `/master [on\|off]` | 查看或切换主人模式（开启后运行中收到新指令将立即抢占打断重答） |
+| `/preempt <msg>` | 立即抢占打断当前回答并转向新指令 |
 | `/version` | 查看 `flintway` 版本信息 |
 
 ### 5.2 工作区、权限与配置
