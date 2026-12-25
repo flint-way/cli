@@ -1,0 +1,193 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+
+	"github.com/flint-way/cli/internal/cli"
+	"github.com/flint-way/cli/internal/runtime"
+	"github.com/flint-way/core/agent"
+)
+
+var version = "dev"
+
+func readPipedStdin() (string, bool) {
+	info, err := os.Stdin.Stat()
+	if err != nil || (info.Mode()&os.ModeCharDevice) != 0 {
+		return "", false
+	}
+	raw, err := io.ReadAll(io.LimitReader(os.Stdin, 512*1024))
+	if err != nil {
+		return "", false
+	}
+	s := strings.TrimSpace(string(raw))
+	if s == "" {
+		return "", false
+	}
+	return s, true
+}
+
+func main() {
+	log.SetFlags(log.LstdFlags | log.Lshortfile)
+
+	var (
+		workDir        = flag.String("workdir", "", "工作区目录（默认当前目录）")
+		noMemory       = flag.Bool("no-memory", false, "禁用记忆")
+		noRAG          = flag.Bool("no-rag", false, "禁用 RAG")
+		noMCP          = flag.Bool("no-mcp", false, "禁用 MCP")
+		noMulti        = flag.Bool("no-multi", false, "禁用多智能体")
+		noShell        = flag.Bool("no-shell", false, "禁用系统 Shell")
+		plain          = flag.Bool("plain", false, "关闭 ANSI 颜色与样式")
+		jsonOut        = flag.Bool("json", false, "以结构化 JSON 输出执行结果（适用于 CI/管道）")
+		resume         = flag.Bool("resume", false, "启动时自动恢复最近一次持久化会话")
+		master         = flag.Bool("master", false, "启用主人模式（运行中支持立即抢占打断）")
+		completionFlag = flag.String("completion", "", "输出 Shell 自动补全脚本: bash | zsh | fish | pwsh")
+		prompt         = flag.String("p", "", "单次非交互指令（执行完毕后直接退出）")
+		modeFlag       = flag.String("mode", "", "初始权限模式: readonly | ask | fast | auto")
+		modelFlag      = flag.String("model", "", "覆盖当前推理模型名称")
+		version_       = flag.Bool("version", false, "打印版本并退出")
+	)
+	flag.Parse()
+
+	if *version_ {
+		fmt.Printf("flintway %s\n", version)
+		os.Exit(0)
+	}
+	if *completionFlag != "" {
+		script, err := cli.CompletionScript(*completionFlag)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		fmt.Print(script)
+		os.Exit(0)
+	}
+	if *jsonOut {
+		log.SetOutput(os.Stderr)
+	}
+
+	pipedText, hasPiped := readPipedStdin()
+	effectivePrompt := strings.TrimSpace(*prompt)
+	if hasPiped {
+		if effectivePrompt != "" {
+			effectivePrompt = effectivePrompt + "\n\n<stdin>\n" + pipedText + "\n</stdin>"
+		} else {
+			effectivePrompt = pipedText
+		}
+	}
+
+	if *workDir == "" {
+		wd, err := os.Getwd()
+		if err != nil {
+			log.Fatalf("获取当前目录失败: %v", err)
+		}
+		*workDir = wd
+	}
+
+	opts := runtime.DefaultOptions()
+	opts.WorkDir = *workDir
+	opts.EnableMemory = !*noMemory
+	opts.EnableRAG = !*noRAG
+	opts.EnableMultiAgent = !*noMulti
+	opts.EnableMCP = !*noMCP
+	opts.AllowShell = !*noShell
+
+	ag, err := runtime.NewAgent(context.Background(), opts)
+	if err != nil {
+		log.Fatalf("初始化 Agent 失败: %v", err)
+	}
+	defer func() {
+		if err := ag.Close(); err != nil {
+			log.Printf("关闭 Agent 失败: %v", err)
+		}
+	}()
+
+	if *modeFlag != "" {
+		if err := ag.SetPermissionMode(*modeFlag); err != nil {
+			fmt.Fprintf(os.Stderr, "无效权限模式: %v\n", err)
+			os.Exit(2)
+		}
+	}
+	if *modelFlag != "" {
+		if err := ag.SetModel(*modelFlag); err != nil {
+			log.Fatalf("设置模型失败: %v", err)
+		}
+	}
+	if *master {
+		ag.SetMasterMode(true)
+	}
+
+	b := cli.New(ag, version)
+	b.Plain = *plain || *jsonOut
+	b.Quiet = *jsonOut
+	b.NonInteractive = effectivePrompt != ""
+	b.MountInteractiveHooks()
+
+	if *resume {
+		if title, ok := b.ResumeLatestSession(); ok && !*jsonOut {
+			fmt.Fprintf(os.Stderr, "已恢复最近会话: %s\n", title)
+		}
+	}
+
+	if effectivePrompt != "" {
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+
+		if *jsonOut {
+			res := b.SendMessageCapture(ctx, effectivePrompt)
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(res)
+			if !res.OK {
+				if strings.Contains(res.Error, agent.ErrInterrupted.Error()) || errors.Is(ctx.Err(), context.Canceled) {
+					os.Exit(130)
+				}
+				os.Exit(1)
+			}
+			return
+		}
+		if err := b.SendMessage(ctx, effectivePrompt); err != nil {
+			if agent.IsInterrupted(err) || errors.Is(ctx.Err(), context.Canceled) {
+				os.Exit(130)
+			}
+			log.Fatalf("执行指令失败: %v", err)
+		}
+		return
+	}
+
+	replCtx, cancelRepl := context.WithCancel(context.Background())
+	defer cancelRepl()
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
+	go func() {
+		for {
+			select {
+			case <-replCtx.Done():
+				return
+			case sig := <-sigCh:
+				if sig == syscall.SIGTERM {
+					ag.Interrupt("收到终止信号")
+					cancelRepl()
+					return
+				}
+				if ag.IsRunning() {
+					ag.Interrupt("用户按 Ctrl+C 中断当前回答")
+				}
+			}
+		}
+	}()
+
+	if err := b.RunREPL(replCtx); err != nil && !errors.Is(err, context.Canceled) {
+		log.Fatalf("CLI 退出异常: %v", err)
+	}
+}
