@@ -2,71 +2,112 @@
   <img src="docs/hero.svg" alt="flintway" width="100%" />
 
   <p>
-    <strong>A local-first terminal engineering agent in a single Go binary.</strong>
+    <strong>Your terminal agent went off track — now you just wait? flintway lets you interrupt anytime, ask first, and roll back when it breaks things.</strong>
   </p>
 
   <p>
-    <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a> · <a href="docs/CLI.md">CLI Reference</a>
+    <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a> · <a href="https://github.com/flint-way/core">core kernel</a> · <a href="docs/CLI.md">Full manual</a>
   </p>
 
   <br />
   <img src="docs/demo.gif" alt="flintway terminal demo" width="860" />
 </div>
 
-## Quick Start
+flintway is the terminal front-end of flint-way: a single Go binary, fully local, with the [core kernel](https://github.com/flint-way/core) imported in-process and talking directly to your configured model endpoints (native OpenAI / Anthropic / Gemini). No relay, no telemetry. Built for engineering work: reading code, editing files, running commands, reviewing diffs — all in your terminal and workspace.
+
+## Sound familiar?
+
+- The agent drifts halfway through and you either wait it out or Ctrl+C and start over
+- It starts building before your requirements are clear, and delivers the wrong thing
+- You let it edit files with your fingers crossed, unsure how to undo the damage
+- Dangerous commands either run unchecked or everything needs approval — no middle ground
+- You want it in CI or a script, but the output is unparseable terminal text
+
+## What it does
+
+### ❓ Ask first, build second
+
+`/interview <goal>` starts a guided requirement interview: your vague goal is decomposed into key decision points, then asked one at a time — why it matters, plain-language term explanations, numbered options, free-form answers, and a "just do it" escape hatch. It ends with a requirement sheet and an implementation plan (scope, steps, tradeoffs, acceptance) that only runs after you confirm. Or start straight into it: `flintway -interview "add caching to this project"`.
+
+### 🖐️ Interrupt and redirect anytime
+
+In master mode (`-master` or `/master on`), type a new instruction while it's reading files, editing code, or running tools and it stops at a safe point and turns — no waiting for the turn to finish. `/preempt <msg>` forces a one-off cut-in; `/queue` lines up follow-ups.
+
+<div align="center">
+  <img src="docs/master-demo.gif" alt="flintway master-mode preemption demo" width="860" />
+</div>
+
+### 🛡️ Safe to let it act
+
+Four permission modes (`readonly / ask / fast / auto`) with tiered risk approval: L1 can be approved once, remembered per scope, or waved through in fast mode; L2 critical operations still demand per-action confirmation even in `auto`, and can never be remembered. `/dryrun` stages changes for a colored diff preview and runs `.flintway/verify.json` on commit, rolling back atomically on any failure. `/undo`, `/ckpt`, and `/rewind` get you back anytime.
+
+### 🔁 Replay before you switch strategy
+
+`/replay compare --worktree` replays history in an isolated git worktree and diffs models/prompts by divergence point, file changes, and token/cost delta — validate first, don't experiment on your real workspace.
+
+### ⌨️ Terminal-native comfort
+
+`!cmd` runs local shell at zero token cost, `@path` injects file or image context, plus multiline input, persistent history, live Markdown rendering, and shell completion (bash / zsh / fish / pwsh). Sessions, lesson memory, local RAG, MCP, skills, and multi-agent coordination are built in.
+
+### 🔌 Pipe and CI friendly
+
+stdin pipes, `-p` one-shot runs, `-json` structured results, `-stream-json` NDJSON event streams, and standard exit codes — scripts and CI can consume it directly.
+
+## Quick start
 
 Requires Go 1.27+.
 
 ```bash
-go install ./cmd/flintway
-flintway -init
+go install github.com/flint-way/cli/cmd/flintway@latest
+flintway -init   # configure model endpoint and workspace verification
 flintway
 ```
 
-Single-shot, Unix pipes, and CI automation:
-
 ```bash
-git diff | flintway -p "Review this diff for regressions" -mode readonly -json
-flintway -p "Fix failing tests in ./internal/auth" -mode auto -stream-json
-flintway -p "Explain this screenshot" -attach error.png
+# Interview first, then execute
+flintway -interview "add caching to this project"
+
+# One-shot / pipe / CI
+git diff | flintway -p "review this change for regression risk" -mode readonly -json
+flintway -p "fix the failing tests under ./internal/auth" -mode auto -stream-json
+flintway -p "analyze this error screenshot" -attach error.png
 ```
 
-## Master Mode: Real-Time Preemption
+## Architecture
 
-Enable `-master` or `/master on` to **interrupt an active run the moment you type a new instruction** and pivot immediately—no waiting for long tool loops to finish. You can also cut in once with `/preempt <msg>` or queue follow-up prompts via `/queue`.
+![Architecture](docs/architecture.svg)
 
-<div align="center">
-  <img src="docs/master-demo.gif" alt="flintway master mode real-time preemption demo" width="860" />
-</div>
+The terminal layer only handles interaction (REPL, interview rendering, approvals, pipe output); all kernel capabilities come from [flint-way/core](https://github.com/flint-way/core): the interview state machine, master preemption, risk sandbox, DurableRun, local memory, and eval/replay. Model protocols and MCP are driven by core's Eino-based generic layer.
 
-## Capabilities
+## Common commands
 
-| Capability | Details |
+| Command | What it does |
 | :--- | :--- |
-| **Dry-Run & Atomic Rollback** | Stage edits with `/dryrun` and inspect colored diffs; `/dryrun commit` runs `.flintway/verify.json` and **atomically rolls back all files on failure**. Pair with `/undo`, `/ckpt` branching, and `/rewind`. |
-| **Isolated Replay & A/B Compare** | Re-run past traces unattended in an isolated `git worktree` via `/replay compare --worktree` to compare models or prompts—with divergence points, file diffs, `Δsteps / Δtokens / Δcost`, and similarity scores. |
-| **L2 Hard Guardrails** | Four modes (`readonly`, `ask`, `fast`, `auto`). L1 actions support once, scoped session allowlist, or `fast` approval; **L2 critical actions always require explicit `[y]/[N]` and can never be remembered**, even in `auto` mode. |
-| **Zero-Token Shell & Terminal UX** | Run `!cmd` in your local shell with zero tokens and `@path` to auto-inject files or images. Includes `\` / `"""` multiline input, persistent history, live ANSI Markdown, TTY spinner, and completions for `bash` / `zsh` / `fish` / `pwsh`. |
-| **Unix / CI & Extensible Toolchain** | Native `stdin` piping, `-attach`, `-json` / `-stream-json` (NDJSON), and standard exit codes (`0` / `1` / `2` / `130`), plus `/plan`, `/lessons`, `/rag`, `/skills`, `/mcp`, 7-stage `hooks.json`, and `/multiagent`. |
+| `/interview <goal>` | Guided requirement interview, plan before execution |
+| `/master` `/preempt` `/queue` | Master mode, instant preemption, follow-up queue |
+| `!cmd` / `@path` | Zero-token local shell / inject file or image context |
+| `/dryrun` `/undo` `/diff` | Staged sandbox with atomic rollback, undo, git diff |
+| `/mode` `/whitelist` `/audit` | Permission modes, whitelist, redacted audit log |
+| `/session` `/ckpt` `/rewind` | Sessions, checkpoints, conversation rewind |
+| `/model` `/replay` | Model switching, isolated replay A/B comparison |
+| `/plan` `/steps` `/tasks` | Plan approval, step list, background tasks |
+| `/mcp` `/rag` `/skills` `/lessons` | MCP, local RAG, skills, lesson memory |
 
-## Common Commands
+See the [full manual](docs/CLI.md) for all flags, slash commands, and exit codes.
 
-| Command / Syntax | Description |
-| :--- | :--- |
-| `/master` `/preempt` `/queue` | Toggle Master Mode, preempt active run immediately, or queue messages |
-| `!cmd` / `@path` | Run local shell with zero tokens / auto-inject file content or image attachment |
-| `/dryrun` `/undo` `/diff` | Dry-run sandbox, verify-and-commit with atomic rollback, undo, Git diff |
-| `/mode` `/whitelist` `/audit` | Permission modes (`readonly` / `ask` / `fast` / `auto`), allowlist, redacted audit log |
-| `/session` `/ckpt` `/rewind` | Multi-session persistence (`-resume`), checkpoint branching, turn rewind |
-| `/model` `/replay` | Model endpoint management, health checks, isolated `worktree` A/B replay |
-| `/plan` `/steps` `/tasks` | Plan approval, task checklist, and background process management |
-| `/mcp` `/rag` `/skills` `/lessons` | Connect MCP servers, local RAG, skills registry, and cross-session lessons |
+**For**: engineers working in the terminal, anyone who wants an agent editing code without losing control, people wiring agents into scripts/CI, and beginners whose requirements start out fuzzy.
 
-See the [Full CLI Reference](docs/CLI.md) for all flags, slash commands, and exit codes.
+**Not for**: people who want a GUI (see [web](https://github.com/flint-way/web) / the desktop app), or background push after the terminal closes — cli deliberately has no notifications or proactive wake-up; that's the desktop app's job.
 
-## Privacy & Security
+## Privacy & safety
 
-Runs entirely on your machine and connects directly to your configured model endpoint with no telemetry relay. Sessions, audit logs, and `.env` stay under `~/.flintway/`.
+Fully local, direct to your configured endpoints, no relay or telemetry. Session history, audit logs, and `.env` live in `~/.flintway/`.
+
+## TODO
+
+- [ ] Persist interview sessions so an interrupted interview can resume (core snapshots exist; cli wiring pending)
+- [ ] Humanize approval prompts to match web (no raw JSON by default)
+- [ ] Ship prebuilt binaries so Go isn't required to install
 
 ## Development
 

@@ -74,6 +74,7 @@ func main() {
 		master         = flag.Bool("master", false, "启用主人模式（运行中支持立即抢占打断）")
 		completionFlag = flag.String("completion", "", "输出 Shell 自动补全脚本: bash | zsh | fish | pwsh")
 		prompt         = flag.String("p", "", "单次非交互指令（执行完毕后直接退出）")
+		interviewFlag  = flag.String("interview", "", "反问式需求摸底目标（交互模式逐题确认后执行，不可与 -p 同用）")
 		modeFlag       = flag.String("mode", "", "初始权限模式: readonly | ask | fast | auto")
 		modelFlag      = flag.String("model", "", "覆盖当前推理模型名称")
 		version_       = flag.Bool("version", false, "打印版本并退出")
@@ -135,6 +136,10 @@ func main() {
 		}
 	}
 
+	if *interviewFlag != "" && effectivePrompt != "" {
+		fmt.Fprintln(os.Stderr, "参数冲突：-interview 是交互流程，不能与 -p/管道同用")
+		os.Exit(2)
+	}
 	if *streamJSON && effectivePrompt == "" {
 		fmt.Fprintln(os.Stderr, "参数错误：-stream-json 仅支持配合 -p 或标准输入管道使用")
 		os.Exit(2)
@@ -262,6 +267,11 @@ func main() {
 		}
 	}()
 
+	if *interviewFlag != "" {
+		if err := b.RunInterview(replCtx, *interviewFlag); err != nil {
+			log.Printf("反问流程失败: %v", err)
+		}
+	}
 	if err := b.RunREPL(replCtx); err != nil && !errors.Is(err, context.Canceled) {
 		log.Fatalf("CLI 退出异常: %v", err)
 	}

@@ -44,9 +44,11 @@ type Bridge struct {
 	turnTools    atomic.Int64
 	turnGotChunk atomic.Bool
 
-	captureMu    sync.Mutex
-	capturing    bool
-	captureTools []string
+	interviewCompleter interviewCompleter
+	interviewExecute   func(ctx context.Context, prompt string) error
+	captureMu          sync.Mutex
+	capturing          bool
+	captureTools       []string
 }
 
 // New 创建桥接层，订阅 Core 事件总线并把运行状态实时推到终端。
@@ -842,6 +844,9 @@ func (b *Bridge) handleCommand(ctx context.Context, line string) (handled, stop 
 	case "/plan":
 		b.handlePlan(ctx, args)
 		return true, false
+	case "/interview":
+		b.handleInterview(ctx, args)
+		return true, false
 	case "/ask":
 		b.handleAsk(ctx, args)
 		return true, false
@@ -906,7 +911,6 @@ func (b *Bridge) handleCommand(ctx context.Context, line string) (handled, stop 
 }
 
 // printHelp 打印命令帮助。
-
 
 // Compile-time interface check.
 var _ = tool.Tool(nil)

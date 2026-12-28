@@ -54,7 +54,7 @@ var cliSlashCommands = []string{
 	"/queue", "/attach", "/copy", "/export", "/clear", "/init",
 	"/whitelist", "/mcp", "/multiagent", "/tool", "/events",
 	"/model", "/cd", "/diff", "/ckpt", "/dryrun", "/replay",
-	"/plan", "/ask", "/skills", "/version",
+	"/plan", "/ask", "/interview", "/skills", "/version",
 }
 
 var slashSubcommands = map[string][]string{

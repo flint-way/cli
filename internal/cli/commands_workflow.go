@@ -52,6 +52,7 @@ func (b *Bridge) printHelp() {
 	fmt.Fprintln(b.out, "  /replay <list|run|diff> [run_id] [--model m] [--prompt p] [--tools a,b] [--max n] [--worktree] [--keep]  轨迹回放与对比")
 	fmt.Fprintln(b.out, "  /plan <on|off|status|submit> [计划]  规划模式管理")
 	fmt.Fprintln(b.out, "  /ask submit <问题>   结构化提问测试")
+	fmt.Fprintln(b.out, "  /interview <目标>    反问式需求摸底：先问清再出计划，确认后执行")
 	fmt.Fprintln(b.out, "  /skills              技能注册表状态")
 	fmt.Fprintln(b.out, "  /version             版本信息")
 	fmt.Fprintln(b.out, "提示：支持 `!cmd` 本地 Shell、行尾 `\\` 续行、`\"\"\"` 多行块及 `@path` 自动注入文件上下文。")
