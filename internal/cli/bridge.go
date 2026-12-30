@@ -32,6 +32,10 @@ type Bridge struct {
 	Plain              bool
 	Glam               bool
 	Quiet              bool
+	// ShowReasoning 为 true 时把模型思考流原文打到终端；
+	// 默认折叠为一行 [thinking] 标记，正文保持干净
+	// （思考内容仍在 trace / stream-json 的 reasoning 事件里）。
+	ShowReasoning bool
 	NonInteractive     bool
 	AllowShell         bool
 	TurnTimeout        time.Duration
@@ -301,7 +305,13 @@ func ParseAskAnswer(input string, q agent.UserQuestion) string {
 
 func (b *Bridge) resetReasoningLocked() {
 	if b.inReasoning {
-		fmt.Fprint(b.out, "\033[0m\n")
+		if b.Plain && b.ShowReasoning {
+			fmt.Fprint(b.out, "\n[/thinking]\n")
+		} else if b.Plain || !b.ShowReasoning {
+			fmt.Fprint(b.out, "\n")
+		} else {
+			fmt.Fprint(b.out, "\033[0m\n")
+		}
 		b.inReasoning = false
 	}
 }
@@ -312,6 +322,30 @@ func (b *Bridge) stopSpinnerLocked() {
 	b.mu.RUnlock()
 	if sp != nil {
 		sp.StopAndClearLocked()
+	}
+}
+
+// ApplyNonInteractiveBudget 为非交互运行设置步数/时长预算：
+//   - 步数默认不限（弄完才结束），仅 maxStepsFlag >0 时显式设上限，
+//     <0 表示显式不限（覆盖环境 MAX_STEP）；
+//   - 只留时间软着陆：时长预算取硬超时的 2/3（软着陆总结本身也要几十秒）
+//     （环境显式设了 MAX_RUN_DURATION 时不覆盖），让 core 软着陆总结在
+//     硬超时前完成，而不是被 ctx 取消整轮丢弃。
+func ApplyNonInteractiveBudget(ag *agent.Agent, maxStepsFlag int64, hardTimeout time.Duration) {
+	if ag == nil {
+		return
+	}
+	switch {
+	case maxStepsFlag > 0:
+		ag.MaxStep = maxStepsFlag
+	case maxStepsFlag < 0:
+		ag.MaxStep = 0
+	}
+	if hardTimeout > 0 && os.Getenv("MAX_RUN_DURATION") == "" {
+		soft := hardTimeout * 2 / 3
+		if ag.MaxRunDuration <= 0 || ag.MaxRunDuration > soft {
+			ag.MaxRunDuration = soft
+		}
 	}
 }
 
@@ -432,15 +466,29 @@ func (b *Bridge) printToolEvent(d agent.ToolEventData) {
 	fmt.Fprintf(b.out, "\x1b[35m[tool:%s]\x1b[0m \x1b[1m%s\x1b[0m %s\n", d.Phase, d.Call.Function.Name, detail)
 }
 
-// printReasoning 把思考流推到终端。
+// printReasoning 把思考流推到终端。默认折叠：每段思考只打一行
+// [thinking] 标记，思考原文不进正文流（此前 plain 模式原样打印，
+// 英文思考过程与正文混排无法区分）。-show-reasoning 时原文呈现：
+// plain 模式用 [thinking]…[/thinking] 包裹，TTY 下灰色显示。
 func (b *Bridge) printReasoning(t string) {
-	if b.Quiet {
+	if b.Quiet || t == "" {
 		return
 	}
 	b.printMu.Lock()
 	defer b.printMu.Unlock()
 	b.stopSpinnerLocked()
+	if !b.ShowReasoning {
+		if !b.inReasoning {
+			fmt.Fprint(b.out, "[thinking]")
+			b.inReasoning = true
+		}
+		return
+	}
 	if b.Plain {
+		if !b.inReasoning {
+			fmt.Fprint(b.out, "[thinking]\n")
+			b.inReasoning = true
+		}
 		fmt.Fprint(b.out, t)
 		return
 	}

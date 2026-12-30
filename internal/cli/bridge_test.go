@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/flint-way/core/agent"
 )
@@ -278,5 +279,63 @@ func TestExtendedCLICommandsParity(t *testing.T) {
 	}
 	if len(b.pendingAttachments) != 0 {
 		t.Fatalf("expected pendingAttachments cleared after send, got %d", len(b.pendingAttachments))
+	}
+}
+
+func TestPrintReasoningFoldedByDefault(t *testing.T) {
+	ag := agent.NewAgent()
+	var out bytes.Buffer
+	b := NewWithIO(ag, "test", strings.NewReader(""), &out)
+	b.Plain = true
+	b.printReasoning("Let me think about this in English. ")
+	b.printReasoning("More secret reasoning.")
+	b.printMu.Lock()
+	b.resetReasoningLocked()
+	b.printMu.Unlock()
+	got := out.String()
+	if strings.Contains(got, "English") || strings.Contains(got, "secret") {
+		t.Fatalf("reasoning leaked into plain output: %q", got)
+	}
+	if got != "[thinking]\n" {
+		t.Fatalf("expected folded marker, got %q", got)
+	}
+}
+
+func TestPrintReasoningShownWhenEnabled(t *testing.T) {
+	ag := agent.NewAgent()
+	var out bytes.Buffer
+	b := NewWithIO(ag, "test", strings.NewReader(""), &out)
+	b.Plain = true
+	b.ShowReasoning = true
+	b.printReasoning("step one")
+	b.printMu.Lock()
+	b.resetReasoningLocked()
+	b.printMu.Unlock()
+	got := out.String()
+	if !strings.Contains(got, "[thinking]\nstep one\n[/thinking]") {
+		t.Fatalf("expected wrapped reasoning, got %q", got)
+	}
+}
+
+func TestApplyNonInteractiveBudget(t *testing.T) {
+	t.Setenv("MAX_STEP", "")
+	t.Setenv("MAX_RUN_DURATION", "")
+	ag := agent.NewAgent()
+	ApplyNonInteractiveBudget(ag, 0, 270*time.Second)
+	if ag.MaxStep != 0 {
+		t.Fatalf("expected unlimited steps by default, got %d", ag.MaxStep)
+	}
+	if ag.MaxRunDuration != 270*time.Second*2/3 {
+		t.Fatalf("expected soft duration 2/3 of hard timeout, got %v", ag.MaxRunDuration)
+	}
+	ag2 := agent.NewAgent()
+	ApplyNonInteractiveBudget(ag2, -1, time.Minute)
+	if ag2.MaxStep != 0 {
+		t.Fatalf("expected unlimited with -1, got %d", ag2.MaxStep)
+	}
+	ag3 := agent.NewAgent()
+	ApplyNonInteractiveBudget(ag3, 5, time.Minute)
+	if ag3.MaxStep != 5 {
+		t.Fatalf("expected explicit max steps 5, got %d", ag3.MaxStep)
 	}
 }

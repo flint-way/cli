@@ -70,6 +70,8 @@ func main() {
 		resume         = flag.Bool("resume", false, "启动时自动恢复最近一次持久化会话")
 		sessionFlag    = flag.String("session", "", "启动时恢复指定会话 ID（优先级高于 -resume）")
 		timeoutFlag    = flag.Duration("timeout", 10*time.Minute, "单轮推理超时时间（例如 5m、30m）")
+		maxStepsFlag   = flag.Int64("max-steps", 0, "非交互模式步数上限（0=不限，弄完才结束；>0 显式设上限）")
+		showReasoning  = flag.Bool("show-reasoning", false, "显示模型思考过程原文（默认折叠为 [thinking] 标记）")
 		initFlag       = flag.Bool("init", false, "运行项目初始化向导（配置全局 .env 与工作区 verify.json）")
 		master         = flag.Bool("master", false, "启用主人模式（运行中支持立即抢占打断）")
 		completionFlag = flag.String("completion", "", "输出 Shell 自动补全脚本: bash | zsh | fish | pwsh")
@@ -178,7 +180,12 @@ func main() {
 		ag.SetMasterMode(true)
 	}
 
+	if effectivePrompt != "" {
+		cli.ApplyNonInteractiveBudget(ag, *maxStepsFlag, *timeoutFlag)
+	}
+
 	b := cli.New(ag, version)
+	b.ShowReasoning = *showReasoning
 	b.Plain = *plain || *jsonOut || *streamJSON
 	b.Quiet = *jsonOut || *streamJSON
 	b.Glam = b.Glam && !b.Plain && !b.Quiet
