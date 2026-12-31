@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/flint-way/cli/internal/cli"
+	"github.com/flint-way/cli/internal/recipe"
 	"github.com/flint-way/cli/internal/runtime"
 	"github.com/flint-way/core/agent"
 )
@@ -77,6 +78,9 @@ func main() {
 		completionFlag = flag.String("completion", "", "输出 Shell 自动补全脚本: bash | zsh | fish | pwsh")
 		prompt         = flag.String("p", "", "单次非交互指令（执行完毕后直接退出）")
 		interviewFlag  = flag.String("interview", "", "反问式需求摸底目标（交互模式逐题确认后执行，不可与 -p 同用）")
+		recipeFlag     = flag.String("recipe", "", "手动运行 E1 声明式配方 JSON 文件（只读默认，无后台主动）")
+		recipeWrite    = flag.Bool("recipe-allow-write", false, "放行配方写入（仅当配方声明 readonly=false 时生效，配方不能自提权）")
+		recipeDryRun   = flag.Bool("recipe-dry-run", false, "仅校验配方并打印执行计划，不调用模型（需配合 -recipe）")
 		modeFlag       = flag.String("mode", "", "初始权限模式: readonly | ask | fast | auto")
 		modelFlag      = flag.String("model", "", "覆盖当前推理模型名称")
 		version_       = flag.Bool("version", false, "打印版本并退出")
@@ -97,6 +101,38 @@ func main() {
 		}
 		fmt.Print(script)
 		os.Exit(0)
+	}
+
+	var e1Recipe *recipe.Recipe
+	if *recipeDryRun && *recipeFlag == "" {
+		fmt.Fprintln(os.Stderr, "参数错误：-recipe-dry-run 需配合 -recipe 使用")
+		os.Exit(2)
+	}
+	if *recipeFlag != "" {
+		if *prompt != "" || *interviewFlag != "" || *streamJSON {
+			fmt.Fprintln(os.Stderr, "参数冲突：-recipe 不能与 -p/-interview/-stream-json 同用")
+			os.Exit(2)
+		}
+		r, err := recipe.LoadFile(*recipeFlag)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "配方无效: %v\n", err)
+			os.Exit(2)
+		}
+		e1Recipe = r
+		if *recipeDryRun {
+			res, _ := recipe.LocalEngine{}.Run(context.Background(), r, recipe.RunOptions{AllowWrite: *recipeWrite, DryRun: true})
+			if *jsonOut {
+				enc := json.NewEncoder(os.Stdout)
+				enc.SetIndent("", "  ")
+				_ = enc.Encode(res)
+			} else {
+				fmt.Println(res.Answer)
+				for _, n := range res.Notes {
+					fmt.Fprintln(os.Stderr, "注:", n)
+				}
+			}
+			os.Exit(0)
+		}
 	}
 
 	if *workDir == "" {
@@ -192,7 +228,7 @@ func main() {
 	b.AllowShell = !*noShell
 	b.TurnTimeout = *timeoutFlag
 	b.StreamJSON = *streamJSON
-	b.NonInteractive = effectivePrompt != ""
+	b.NonInteractive = effectivePrompt != "" || e1Recipe != nil
 	b.MountInteractiveHooks()
 
 	if *sessionFlag != "" {
@@ -214,6 +250,51 @@ func main() {
 			fmt.Fprintf(os.Stderr, "预挂载附件失败 (%s): %v\n", p, err)
 			os.Exit(2)
 		}
+	}
+
+	if e1Recipe != nil {
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+		opts := recipe.RunOptions{AllowWrite: *recipeWrite}
+		// 只读默认 scope 硬兜底：覆盖 -mode，配方与用户任一未放行即只读。
+		if recipe.EffectiveReadOnly(e1Recipe, opts) {
+			if err := ag.SetPermissionMode("readonly"); err != nil {
+				fmt.Fprintf(os.Stderr, "设置只读模式失败: %v\n", err)
+				os.Exit(1)
+			}
+		}
+		cli.ApplyNonInteractiveBudget(ag, *maxStepsFlag, *timeoutFlag)
+		if !*jsonOut {
+			for _, line := range recipe.Plan(e1Recipe, opts) {
+				fmt.Fprintln(os.Stderr, line)
+			}
+		}
+		eng := recipe.LocalEngine{Exec: func(ctx context.Context, prompt string) (string, error) {
+			res := b.SendMessageCapture(ctx, prompt)
+			if !res.OK {
+				return "", errors.New(res.Error)
+			}
+			return res.Answer, nil
+		}}
+		res, err := eng.Run(ctx, e1Recipe, opts)
+		if *jsonOut {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(res)
+		} else if res.OK {
+			fmt.Println(res.Answer)
+		}
+		for _, n := range res.Notes {
+			fmt.Fprintln(os.Stderr, "注:", n)
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "配方运行失败: %v\n", err)
+			if agent.IsInterrupted(err) || errors.Is(ctx.Err(), context.Canceled) {
+				os.Exit(130)
+			}
+			os.Exit(1)
+		}
+		return
 	}
 
 	if effectivePrompt != "" {

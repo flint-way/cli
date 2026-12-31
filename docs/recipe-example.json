@@ -1,0 +1,1 @@
+{"description":"手动运行的只读简报配方示例：flintway -recipe docs/recipe-example.json","instruction":"汇总 {{topic}} 今天的最新动态，给出要点列表。只读，不修改任何文件。","name":"晨间简报","notify":{"channel":"bell"},"params":{"topic":"flint-way"},"readonly":true,"tools":["web_search"],"trigger":{"type":"manual"},"version":1}
