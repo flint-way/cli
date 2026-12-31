@@ -61,6 +61,8 @@ github.com/flint-way/core v0.0.0-20261231005254-4ee14457c1c8 h1:vMb7PTjqIHQnMnQn
 github.com/flint-way/core v0.0.0-20261231005254-4ee14457c1c8/go.mod h1:Gx1tb/MjkvDAT/Db2rrJ/E/Q9NmLJZx/znw5Ll+MBuU=
 github.com/flint-way/core v0.0.0-20261231013652-1c5e71643164 h1:ODr3WipkKYO6khdcrg5Ng5eVTbihpAxLk2SFTSMY3IU=
 github.com/flint-way/core v0.0.0-20261231013652-1c5e71643164/go.mod h1:1Ekl1bFPqshuFju0mEoLxm7zNAw76o17NalnqObSI2o=
+github.com/flint-way/core v0.0.0-20261231020327-694597b7bde4 h1:ywF387SS57K1Dmwz5QCZguJqPU5AMDlxYPOad9LlmbA=
+github.com/flint-way/core v0.0.0-20261231020327-694597b7bde4/go.mod h1:1Ekl1bFPqshuFju0mEoLxm7zNAw76o17NalnqObSI2o=
 github.com/frankban/quicktest v1.14.6 h1:7Xjx+VpznH+oBnejlPUj8oUpdxnVs4f8XU8WnHkI4W8=
 github.com/frankban/quicktest v1.14.6/go.mod h1:4ptaffx2x8+WTWXmUCuVU6aPUX1/Mz7zb5vbUoiM6w0=
 github.com/fsnotify/fsnotify v1.4.7/go.mod h1:jwhsz4b93w/PPRr/qN1Yymfu8t87LnFCMoQvtojpjFo=
