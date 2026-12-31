@@ -10,8 +10,8 @@ import (
 	"time"
 
 	agent2 "github.com/flint-way/core/agent"
+	"github.com/flint-way/core/localtools"
 	"github.com/flint-way/core/tool"
-	"github.com/flint-way/cli/internal/tools"
 
 	"github.com/charmbracelet/log"
 	"github.com/joho/godotenv"
@@ -115,7 +115,7 @@ func NewAgent(ctx context.Context, opts Options) (*agent2.Agent, error) {
 		}
 	}
 
-	sandbox := tools.NewFileSandbox(ag.WorkDir)
+	sandbox := localtools.NewFileSandbox(ag.WorkDir)
 	sandbox.Unrestricted = opts.UnrestrictedFS
 	ag.UndoLastFileChange = sandbox.History.UndoLast
 	ag.FileHistoryMark = sandbox.History.Mark
@@ -132,12 +132,12 @@ func NewAgent(ctx context.Context, opts Options) (*agent2.Agent, error) {
 	}
 	ag.ReloadVerifier()
 
-	runCmd := tools.NewRunCommand(ag.WorkDir)
+	runCmd := localtools.NewRunCommand(ag.WorkDir)
 	runCmd.AllowShell = opts.AllowShell
 	runCmd.Unrestricted = sandbox.Unrestricted
 
-	gitInspect := &tools.GitInspect{WorkDir: ag.WorkDir}
-	sysInspect := &tools.SysInspect{WorkDir: ag.WorkDir}
+	gitInspect := &localtools.GitInspect{WorkDir: ag.WorkDir}
+	sysInspect := &localtools.SysInspect{WorkDir: ag.WorkDir}
 
 	ag.ChangeWorkDir = func(dir string) (string, error) {
 		target := strings.TrimSpace(dir)
@@ -184,31 +184,31 @@ func NewAgent(ctx context.Context, opts Options) (*agent2.Agent, error) {
 	}
 
 	standardTools := []tool.Tool{
-		&tools.Time{},
-		&tools.ListDir{FileSandbox: sandbox},
-		&tools.ReadFile{FileSandbox: sandbox},
-		&tools.WriteFile{FileSandbox: sandbox},
-		&tools.EditFile{FileSandbox: sandbox},
-		&tools.MultiEdit{FileSandbox: sandbox},
-		&tools.MoveFile{FileSandbox: sandbox},
-		&tools.CopyFile{FileSandbox: sandbox},
-		&tools.DeleteFile{FileSandbox: sandbox},
-		&tools.Mkdir{FileSandbox: sandbox},
-		&tools.FileInfo{FileSandbox: sandbox},
-		&tools.GrepSearch{FileSandbox: sandbox},
-		&tools.FindFiles{FileSandbox: sandbox},
+		&localtools.Time{},
+		&localtools.ListDir{FileSandbox: sandbox},
+		&localtools.ReadFile{FileSandbox: sandbox},
+		&localtools.WriteFile{FileSandbox: sandbox},
+		&localtools.EditFile{FileSandbox: sandbox},
+		&localtools.MultiEdit{FileSandbox: sandbox},
+		&localtools.MoveFile{FileSandbox: sandbox},
+		&localtools.CopyFile{FileSandbox: sandbox},
+		&localtools.DeleteFile{FileSandbox: sandbox},
+		&localtools.Mkdir{FileSandbox: sandbox},
+		&localtools.FileInfo{FileSandbox: sandbox},
+		&localtools.GrepSearch{FileSandbox: sandbox},
+		&localtools.FindFiles{FileSandbox: sandbox},
 		gitInspect,
 		agent2.NewUpdateStepsTool(ag),
 		agent2.NewTodoWriteTool(ag),
 		agent2.NewExitPlanModeTool(ag),
 		agent2.NewAskUserTool(ag),
-		&tools.HttpClient{AllowPrivateNetwork: allowPrivateNet},
-		&tools.HttpRequest{AllowPrivateNetwork: allowPrivateNet},
-		&tools.Search{},
+		&localtools.HttpClient{AllowPrivateNetwork: allowPrivateNet},
+		&localtools.HttpRequest{AllowPrivateNetwork: allowPrivateNet},
+		&localtools.Search{},
 		runCmd,
 		sysInspect,
-		&tools.Clipboard{},
-		&tools.OpenTarget{},
+		&localtools.Clipboard{},
+		&localtools.OpenTarget{},
 	}
 	if runCmd.AllowShell {
 		standardTools = append(standardTools,
