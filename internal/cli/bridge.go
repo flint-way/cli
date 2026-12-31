@@ -16,6 +16,7 @@ import (
 
 	"github.com/chzyer/readline"
 	"github.com/flint-way/core/agent"
+	"github.com/flint-way/core/presenter"
 	"github.com/flint-way/core/tool"
 )
 
@@ -35,11 +36,11 @@ type Bridge struct {
 	// ShowReasoning 为 true 时把模型思考流原文打到终端；
 	// 默认折叠为一行 [thinking] 标记，正文保持干净
 	// （思考内容仍在 trace / stream-json 的 reasoning 事件里）。
-	ShowReasoning bool
-	NonInteractive     bool
-	AllowShell         bool
-	TurnTimeout        time.Duration
-	StreamJSON         bool
+	ShowReasoning  bool
+	NonInteractive bool
+	AllowShell     bool
+	TurnTimeout    time.Duration
+	StreamJSON     bool
 
 	rlMu         sync.Mutex
 	activeRL     *readline.Instance
@@ -47,6 +48,10 @@ type Bridge struct {
 	lastReply    string
 	turnTools    atomic.Int64
 	turnGotChunk atomic.Bool
+
+	// proj 是 presenter 投影持有者：审批/排队/打断/步骤/错误
+	// 的终端渲染全部读它（见 projection*.go）。
+	proj *projection
 
 	interviewCompleter interviewCompleter
 	interviewExecute   func(ctx context.Context, prompt string) error
@@ -76,14 +81,21 @@ func NewWithIO(ag *agent.Agent, version string, r io.Reader, w io.Writer) *Bridg
 		Glam:        isTTYWriter(w),
 		AllowShell:  true,
 		TurnTimeout: 10 * time.Minute,
+		proj:        newProjection(),
 	}
 
-	// 订阅 Core 事件：运行态、队列变化都在终端上实时可见。
+	// 启用 presenter 产生端并订阅投影增量：审批/排队/打断/
+	// 步骤/错误的终端渲染全部读投影（见 projection*.go）。
+	// 已由 runtime 启用时幂等返回既有桥（快照落盘配置不变）。
+	ag.EnablePresenter(agent.PresenterConfig{})
+	ag.SubscribePresenter(b.onPresenterUpdate)
+
+	// 订阅 Core 事件：工具/思考/容灾等热路径与运维信号仍走
+	// 事件总线；离散语义状态不再在此重复渲染。
 	ag.Subscribe(func(ev agent.Event) {
 		switch ev.Type {
 		case agent.EventRunState:
 			if st, ok := ev.Data.(agent.RunStatus); ok {
-				b.printRunState(st)
 				phase := string(st.Phase)
 				if phase != "idle" && phase != "done" && phase != "error" && !b.turnGotChunk.Load() {
 					b.mu.RLock()
@@ -93,10 +105,6 @@ func NewWithIO(ag *agent.Agent, version string, r io.Reader, w io.Writer) *Bridg
 						sp.Start("思考中...")
 					}
 				}
-			}
-		case agent.EventQueue:
-			if qs, ok := ev.Data.([]agent.QueuedInput); ok {
-				b.printQueue(qs)
 			}
 		case agent.EventTool:
 			if d, ok := ev.Data.(agent.ToolEventData); ok {
@@ -119,10 +127,6 @@ func NewWithIO(ag *agent.Agent, version string, r io.Reader, w io.Writer) *Bridg
 						sp.Start("思考中...")
 					}
 				}
-			}
-		case agent.EventPreempt:
-			if d, ok := ev.Data.(agent.PreemptEventData); ok {
-				b.printPreempt(d)
 			}
 		case agent.EventSubAgent:
 			if d, ok := ev.Data.(map[string]interface{}); ok {
@@ -153,46 +157,61 @@ func NewWithIO(ag *agent.Agent, version string, r io.Reader, w io.Writer) *Bridg
 func (b *Bridge) MountInteractiveHooks() {
 	funcs := agent.InteractionFuncs{
 		OnConfirmTool: func(ctx context.Context, call agent.ToolCall) (bool, string) {
+			// 审批先入 presenter 投影，终端 Y/N 只读投影渲染；
+			// 参数全文由本回调持有（投影只存截断预览）。
+			dec := b.ag.EvaluateToolRisk(call)
+			item, view, local := b.ensureApproval(presenter.PendingApproval{
+				ID:       call.ID,
+				Kind:     presenter.ApprovalTool,
+				ToolName: call.Function.Name,
+				Title:    call.Function.Name,
+				Summary:  dec.Reason,
+				ArgsRef: presenter.Ref{
+					Kind:    presenter.RefToolArgs,
+					Preview: call.Function.Arguments,
+				},
+				RiskTier:     presenter.RiskTier(dec.Tier),
+				Rememberable: dec.AllowSessionTrust && dec.Tier == agent.RiskL1Elevated,
+			})
+
 			if b.NonInteractive {
-				return false, "非交互模式默认拒绝高风险操作（请使用 -mode auto，注意 L2 极高危操作仍需交互确认）"
+				// 非交互（-p/-plain 管道，stdin 可能已关闭）绝不
+				// 读 stdin 等确认：投影里落拒绝结局，行为不变。
+				reason := "非交互模式默认拒绝高风险操作（请使用 -mode auto，注意 L2 极高危操作仍需交互确认）"
+				b.resolveLocalApproval(local, item.ID, presenter.ApprovalRejected, false, reason)
+				return false, reason
 			}
 			if ctx.Err() != nil {
+				b.resolveLocalApproval(local, item.ID, presenter.ApprovalCancelled, false, "运行已中断")
 				return false, "运行已中断"
 			}
-			dec := b.ag.EvaluateToolRisk(call)
+			mode := b.ag.GetPermissionMode()
+			fastGrant := mode == agent.PermissionFast && !b.ag.IsFastL1Granted()
+			rendered := renderApproval(view, item, call.Function.Arguments, fastGrant)
 			b.printMu.Lock()
 			b.stopSpinnerLocked()
 			b.resetReasoningLocked()
-			mode := b.ag.GetPermissionMode()
-			var prompt string
-			if dec.Tier == agent.RiskL2Critical || !dec.AllowSessionTrust {
-				fmt.Fprintf(b.out, "\n[L2 极高危·不可记住] %s (%s)\n参数: %s\n",
-					call.Function.Name, dec.Reason, call.Function.Arguments)
-				prompt = "[y] 允许本次 / [N] 拒绝: "
-			} else if mode == agent.PermissionFast && !b.ag.IsFastL1Granted() {
-				fmt.Fprintf(b.out, "\n[L1 风险审批·快速模式] %s (%s)\n参数: %s\n",
-					call.Function.Name, dec.Reason, call.Function.Arguments)
-				prompt = "[y] 允许本次 / [f] 放行本会话全部非高危 / [a] 记住此类 / [N] 拒绝: "
-			} else {
-				fmt.Fprintf(b.out, "\n[L1 风险审批] %s (%s)\n参数: %s\n",
-					call.Function.Name, dec.Reason, call.Function.Arguments)
-				prompt = "[y] 允许本次 / [a] 本会话记住此类操作 / [N] 拒绝: "
-			}
+			fmt.Fprint(b.out, rendered.Body)
 			b.printMu.Unlock()
-			line, _ := b.readInteractiveLine(prompt)
+			line, _ := b.readInteractiveLine(rendered.Prompt)
 			if ctx.Err() != nil {
+				b.resolveLocalApproval(local, item.ID, presenter.ApprovalCancelled, false, "运行已中断")
 				return false, "运行已中断"
 			}
 			ans := strings.TrimSpace(strings.ToLower(line))
 			switch ans {
 			case "y", "yes":
+				b.resolveLocalApproval(local, item.ID, presenter.ApprovalApproved, false, "")
 				return true, ""
 			case "f", "fast":
 				if dec.Tier == agent.RiskL1Elevated && mode == agent.PermissionFast {
 					b.ag.GrantFastL1ForSession()
+					b.resolveLocalApproval(local, item.ID, presenter.ApprovalApproved, true, "")
 					return true, ""
 				}
-				return false, "当前非快速模式或属于 L2 极高危操作"
+				reason := "当前非快速模式或属于 L2 极高危操作"
+				b.resolveLocalApproval(local, item.ID, presenter.ApprovalRejected, false, reason)
+				return false, reason
 			case "a", "always":
 				if dec.AllowSessionTrust {
 					if dec.ScopeKey != "" {
@@ -200,11 +219,16 @@ func (b *Bridge) MountInteractiveHooks() {
 					} else {
 						b.ag.AllowToolForSession(call.Function.Name)
 					}
+					b.resolveLocalApproval(local, item.ID, presenter.ApprovalApproved, true, "")
 					return true, ""
 				}
-				return false, "L2 极高危操作禁止记住，请重新输入 y 单次允许"
+				reason := "L2 极高危操作禁止记住，请重新输入 y 单次允许"
+				b.resolveLocalApproval(local, item.ID, presenter.ApprovalRejected, false, reason)
+				return false, reason
 			default:
-				return false, "用户在终端拒绝执行"
+				reason := "用户在终端拒绝执行"
+				b.resolveLocalApproval(local, item.ID, presenter.ApprovalRejected, false, reason)
+				return false, reason
 			}
 		},
 	}
@@ -240,22 +264,38 @@ func (b *Bridge) MountInteractiveHooks() {
 		}
 
 		funcs.OnApprovePlan = func(ctx context.Context, plan string) (bool, string) {
+			// 计划审批与工具审批共用投影队列（Kind=plan）；
+			// 计划全文由本回调持有，投影只存截断预览。
+			item, view, local := b.ensureApproval(presenter.PendingApproval{
+				Kind:  presenter.ApprovalPlan,
+				Title: "规划审批",
+				ArgsRef: presenter.Ref{
+					Kind:    presenter.RefPlan,
+					Preview: plan,
+				},
+			})
+			rendered := renderApproval(view, item, plan, false)
 			b.printMu.Lock()
 			b.stopSpinnerLocked()
 			b.resetReasoningLocked()
-			fmt.Fprintf(b.out, "\n[规划审批]\n%s\n", plan)
+			fmt.Fprint(b.out, rendered.Body)
 			b.printMu.Unlock()
-			line, _ := b.readInteractiveLine("[y] 批准并执行 / [N] 拒绝（或直接输入修改意见）: ")
+			line, _ := b.readInteractiveLine(rendered.Prompt)
 			if ctx.Err() != nil {
+				b.resolveLocalApproval(local, item.ID, presenter.ApprovalCancelled, false, "运行已中断")
 				return false, "运行已中断"
 			}
 			raw := strings.TrimSpace(line)
 			switch strings.ToLower(raw) {
 			case "y", "yes":
+				b.resolveLocalApproval(local, item.ID, presenter.ApprovalApproved, false, "")
 				return true, ""
 			case "", "n", "no":
-				return false, "用户在终端拒绝了当前计划"
+				reason := "用户在终端拒绝了当前计划"
+				b.resolveLocalApproval(local, item.ID, presenter.ApprovalRejected, false, reason)
+				return false, reason
 			default:
+				b.resolveLocalApproval(local, item.ID, presenter.ApprovalRejected, false, raw)
 				return false, raw
 			}
 		}
@@ -415,38 +455,146 @@ func readlineInterrupt() error {
 	return readline.ErrInterrupt
 }
 
-// printRunState 把 Core 运行态推到终端。
-func (b *Bridge) printRunState(st agent.RunStatus) {
-	if b.Quiet {
-		return
+// TurnView 返回当前 presenter 投影快照（终端渲染与测试
+// 的唯一状态来源；历史直读同口径）。
+func (b *Bridge) TurnView() presenter.TurnView {
+	if view, ok := b.ag.PresenterView(); ok {
+		return view
 	}
-	b.printMu.Lock()
-	defer b.printMu.Unlock()
-	b.stopSpinnerLocked()
-	phase := string(st.Phase)
-	if b.Plain {
-		fmt.Fprintf(b.out, "[run] phase=%s step=%d/%d queue=%d\n", phase, st.Step, st.MaxStep, st.QueueLen)
-		return
-	}
-	fmt.Fprintf(b.out, "\x1b[36m[run]\x1b[0m phase=\x1b[33m%s\x1b[0m step=\x1b[33m%d/%d\x1b[0m queue=\x1b[33m%d\x1b[0m\n", phase, st.Step, st.MaxStep, st.QueueLen)
+	return b.proj.snapshot()
 }
 
-// printQueue 把队列变化推到终端。
-func (b *Bridge) printQueue(qs []agent.QueuedInput) {
+// stepsView 返回带步骤的视图：投影已有步骤直接用，投影
+// 无步骤时以 core 当前清单构造等价视图（桥接启用前/恢复
+// 会话带入的步骤不在投影里）。
+func (b *Bridge) stepsView(view presenter.TurnView) presenter.TurnView {
+	if len(view.Steps) > 0 {
+		return view
+	}
+	if steps := b.ag.GetSteps(); len(steps) > 0 {
+		return stepsFallbackView(steps)
+	}
+	return view
+}
+
+// onPresenterUpdate 消费 core 产生端的投影增量：保存最新
+// 视图，按变化签名把运行态/队列/打断/deferred 薄渲染到
+// 终端。回调在产生端 goroutine 同步调用，只做打印。
+func (b *Bridge) onPresenterUpdate(upd agent.PresenterUpdate) {
+	view, ok := b.ag.PresenterView()
+	if !ok && upd.View != nil {
+		view, ok = *upd.View, true
+	}
+	if !ok {
+		return
+	}
+	d := b.proj.observe(view)
+	if upd.Err != "" && !b.Quiet {
+		b.printMu.Lock()
+		b.stopSpinnerLocked()
+		fmt.Fprintf(b.out, "[projection] 投影归约/落盘失败: %s\n", upd.Err)
+		b.printMu.Unlock()
+	}
+	if d.preempt {
+		b.printPreempt(view)
+	}
+	if d.deferred {
+		b.printDeferred(view)
+	}
+	if d.queue {
+		b.printQueue(view)
+	}
+	if d.run {
+		b.printRunState(view)
+	}
+	// 开轮时同步思考折叠态（-show-reasoning 时展开）。
+	if upd.Reset && b.ShowReasoning && view.Reasoning.Folded {
+		if bridge := b.ag.Presenter(); bridge != nil {
+			folded := false
+			_, _ = bridge.Apply(presenter.Event{Kind: presenter.EventReasoningFold, Folded: &folded})
+		}
+	}
+}
+
+// ensureApproval 返回投影中与本次回调对应的待处理审批。
+// core 钩子通常已入投影（local=false，结局由 core 落）；
+// 回调被直接调用时 cli 自行补入（local=true，结局由 cli
+// 经 resolveLocalApproval 落），保证投影完整不悬空。
+func (b *Bridge) ensureApproval(candidate presenter.PendingApproval) (item presenter.PendingApproval, view presenter.TurnView, local bool) {
+	view = b.TurnView()
+	if found, ok := pendingApproval(view, candidate.Kind, candidate.ID, candidate.ToolName); ok {
+		return found, view, false
+	}
+	if candidate.ID == "" {
+		candidate.ID = b.proj.nextID("approval")
+	}
+	if candidate.ArgsRef.Kind != "" && candidate.ArgsRef.ID == "" {
+		candidate.ArgsRef.ID = candidate.ID + "-args"
+	}
+	if bridge := b.ag.Presenter(); bridge != nil {
+		_, _ = bridge.Apply(presenter.Event{Kind: presenter.EventApprovalRequested, Approval: &candidate})
+	}
+	view = b.TurnView()
+	if found, ok := pendingApproval(view, candidate.Kind, candidate.ID, candidate.ToolName); ok {
+		return found, view, true
+	}
+	return candidate, view, true
+}
+
+// resolveLocalApproval 收口 cli 自行补入的审批（core 钩子
+// 入投影的审批不在此处理，避免与 core 结局双写）。
+func (b *Bridge) resolveLocalApproval(local bool, id string, status presenter.ApprovalStatus, remember bool, reason string) {
+	if !local {
+		return
+	}
+	if bridge := b.ag.Presenter(); bridge != nil {
+		_, _ = bridge.Apply(presenter.Event{
+			Kind:           presenter.EventApprovalResolved,
+			ApprovalID:     id,
+			ApprovalStatus: status,
+			Remembered:     remember,
+			Reason:         capReason(reason),
+		})
+	}
+}
+
+// printRunState 把投影运行态推到终端。
+func (b *Bridge) printRunState(view presenter.TurnView) {
 	if b.Quiet {
 		return
 	}
 	b.printMu.Lock()
 	defer b.printMu.Unlock()
-	if len(qs) == 0 {
-		return
-	}
 	b.stopSpinnerLocked()
-	if b.Plain {
-		fmt.Fprintf(b.out, "[queue] pending=%d\n", len(qs))
+	fmt.Fprint(b.out, renderRunStateLine(view, b.Plain))
+}
+
+// printQueue 把投影队列变化推到终端。
+func (b *Bridge) printQueue(view presenter.TurnView) {
+	if b.Quiet || queueLen(view) == 0 {
 		return
 	}
-	fmt.Fprintf(b.out, "\x1b[34m[queue]\x1b[0m pending=\x1b[33m%d\x1b[0m\n", len(qs))
+	b.printMu.Lock()
+	defer b.printMu.Unlock()
+	b.stopSpinnerLocked()
+	fmt.Fprint(b.out, renderQueueLine(view, b.Plain))
+}
+
+// printDeferred 把队列 deferred 出口推到终端（未消费排队
+// 输入已保留，不静默消失）。
+func (b *Bridge) printDeferred(view presenter.TurnView) {
+	if b.Quiet {
+		return
+	}
+	line := renderDeferredLine(view, b.Plain)
+	if line == "" {
+		return
+	}
+	b.printMu.Lock()
+	defer b.printMu.Unlock()
+	b.stopSpinnerLocked()
+	b.resetReasoningLocked()
+	fmt.Fprint(b.out, line)
 }
 
 // printToolEvent 把工具执行事件推到终端。
@@ -530,19 +678,19 @@ func (b *Bridge) printNotice(msg string) {
 	fmt.Fprintf(b.out, "\x1b[2m[notice]\x1b[0m %s\n", msg)
 }
 
-func (b *Bridge) printPreempt(d agent.PreemptEventData) {
+func (b *Bridge) printPreempt(view presenter.TurnView) {
 	if b.Quiet {
+		return
+	}
+	line := renderPreemptLine(view, b.Plain)
+	if line == "" {
 		return
 	}
 	b.printMu.Lock()
 	defer b.printMu.Unlock()
 	b.stopSpinnerLocked()
 	b.resetReasoningLocked()
-	if b.Plain {
-		fmt.Fprintf(b.out, "[preempt] step=%d cleared=%d next=%q\n", d.Step, d.ClearedQueueCount, d.NewMessage)
-		return
-	}
-	fmt.Fprintf(b.out, "\x1b[33m[preempt]\x1b[0m step=%d cleared=%d next=%q\n", d.Step, d.ClearedQueueCount, d.NewMessage)
+	fmt.Fprint(b.out, line)
 }
 
 func (b *Bridge) printSubAgent(d map[string]interface{}) {
@@ -757,9 +905,26 @@ func (b *Bridge) SendMessage(ctx context.Context, text string) error {
 	mdWriter.Flush()
 	b.printMu.Unlock()
 	if err != nil {
+		// 失败必须出声：打断标记/错误卡/步骤摘要全部读投影
+		// 渲染（core 轮次出口钩子已落投影；无卡时本地构造）。
+		view := b.TurnView()
 		if agent.IsInterrupted(err) {
-			fmt.Fprintln(b.out, "\n[中断] 运行已停止。")
+			if view.InterruptReason == "" {
+				view.InterruptReason = b.ag.GetRunStatus().LastInterruptReason
+			}
+			if !b.Quiet {
+				fmt.Fprint(b.out, renderInterruptLine(view))
+				fmt.Fprint(b.out, renderStepsLine(b.stepsView(view)))
+			}
 			return nil
+		}
+		card, ok := activeErrorCard(view)
+		if !ok {
+			card = errorCardFor(err)
+		}
+		if !b.Quiet {
+			fmt.Fprint(b.out, renderErrorCard(card, b.Plain))
+			fmt.Fprint(b.out, renderStepsLine(b.stepsView(view)))
 		}
 		return err
 	}
@@ -783,6 +948,7 @@ func (b *Bridge) SendMessage(ctx context.Context, text string) error {
 		inDelta := metricsAfter.PromptTokens - metricsBefore.PromptTokens
 		outDelta := metricsAfter.CompletionTokens - metricsBefore.CompletionTokens
 		fmt.Fprintln(b.out, formatTurnSummary(time.Since(start), int(b.turnTools.Load()), inDelta, outDelta, b.Plain))
+		fmt.Fprint(b.out, renderStepsLine(b.stepsView(b.TurnView())))
 	}
 	return nil
 }

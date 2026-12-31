@@ -624,14 +624,14 @@ func (b *Bridge) handleCache(args []string) {
 }
 
 func (b *Bridge) handleSteps() {
-	steps := b.ag.GetSteps()
-	if len(steps) == 0 {
+	// 步骤摘要走 presenter 投影（投影无步骤时以 core 当前
+	// 清单兜底，覆盖桥接启用前/恢复会话带入的步骤）。
+	summary := renderStepsSummary(b.stepsView(b.TurnView()))
+	if summary == "" {
 		fmt.Fprintln(b.out, "[steps] 当前暂无任务步骤清单。")
 		return
 	}
-	for i, s := range steps {
-		fmt.Fprintf(b.out, "%d. [%s] %s\n", i+1, s.Status, s.Title)
-	}
+	fmt.Fprint(b.out, summary)
 }
 
 func (b *Bridge) handleTasks(args []string) {

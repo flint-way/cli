@@ -55,10 +55,8 @@ github.com/dustin/go-humanize v1.1.0 h1:dbKTrvD0klcbBV/h4AWJdMuZogJACoMlvWIWZ5b2
 github.com/dustin/go-humanize v1.1.0/go.mod h1:hc1CvRkJMsgxqjmjMQF3QNRAZBwY8AXBAzKYoSX9sFI=
 github.com/eino-contrib/jsonschema v1.0.3 h1:2Kfsm1xlMV0ssY2nuxshS4AwbLFuqmPmzIjLVJ1Fsp0=
 github.com/eino-contrib/jsonschema v1.0.3/go.mod h1:cpnX4SyKjWjGC7iN2EbhxaTdLqGjCi0e9DxpLYxddD4=
-github.com/flint-way/core v0.0.0-20261228081951-f2a1656b390f h1:c/ZFBbIzdQfqkhHcsD+MCW0sDEcRcqN3/9FdVle7cu4=
-github.com/flint-way/core v0.0.0-20261228081951-f2a1656b390f/go.mod h1:Gx1tb/MjkvDAT/Db2rrJ/E/Q9NmLJZx/znw5Ll+MBuU=
-github.com/flint-way/core v0.0.0-20261230132512-62a1af3f7567 h1:m5AsDW5gBNujvwWWyznPs9BG0Q5nXf7O/dhw49MNe+o=
-github.com/flint-way/core v0.0.0-20261230132512-62a1af3f7567/go.mod h1:Gx1tb/MjkvDAT/Db2rrJ/E/Q9NmLJZx/znw5Ll+MBuU=
+github.com/flint-way/core v0.0.0-20261231003603-ed1df3a5ec3b h1:JFEwZy/6kbmqCEwFHTdsIIds2hKdSKsUb+mGVwnTs8Y=
+github.com/flint-way/core v0.0.0-20261231003603-ed1df3a5ec3b/go.mod h1:Gx1tb/MjkvDAT/Db2rrJ/E/Q9NmLJZx/znw5Ll+MBuU=
 github.com/frankban/quicktest v1.14.6 h1:7Xjx+VpznH+oBnejlPUj8oUpdxnVs4f8XU8WnHkI4W8=
 github.com/frankban/quicktest v1.14.6/go.mod h1:4ptaffx2x8+WTWXmUCuVU6aPUX1/Mz7zb5vbUoiM6w0=
 github.com/fsnotify/fsnotify v1.4.7/go.mod h1:jwhsz4b93w/PPRr/qN1Yymfu8t87LnFCMoQvtojpjFo=

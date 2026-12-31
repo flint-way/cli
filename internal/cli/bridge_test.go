@@ -174,7 +174,6 @@ func TestSessionDryRunModelAndPlanCommands(t *testing.T) {
 	}
 }
 
-
 func TestExtendedCLICommandsParity(t *testing.T) {
 	dir := t.TempDir()
 	ag := agent.NewAgent()
