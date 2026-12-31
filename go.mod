@@ -5,7 +5,7 @@ go 1.27.3
 require (
 	github.com/charmbracelet/log v1.0.0
 	github.com/chzyer/readline v1.5.1
-	github.com/flint-way/core v0.0.0-20261231020327-694597b7bde4
+	github.com/flint-way/core v0.0.0-20261231060350-1eadbd56e0cc
 	github.com/joho/godotenv v1.5.1
 )
 
@@ -26,7 +26,6 @@ require (
 	github.com/clipperhouse/uax29/v2 v2.4.0 // indirect
 	github.com/cloudwego/base64x v0.1.6 // indirect
 	github.com/cloudwego/eino v0.9.24 // indirect
-	github.com/cloudwego/eino-ext/components/tool/mcp v0.0.9 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/eino-contrib/jsonschema v1.0.3 // indirect
 	github.com/go-logfmt/logfmt v0.6.1 // indirect
